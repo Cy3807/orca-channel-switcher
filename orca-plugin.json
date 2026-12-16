@@ -1,0 +1,46 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "id": "channel-switcher",
+  "name": "渠道切换",
+  "version": "0.4.0",
+  "description": "按工作区切换 Codex、Claude Code 和 Grok 渠道，管理 Antigravity 账号和媒体生成。",
+  "engines": { "orca": ">=1.4.300" },
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" }
+  ],
+  "contributes": {
+    "panels": [
+      { "id": "switcher", "title": "渠道切换", "entry": "src/panel.ts", "ui": "html", "whenHidden": "keep", "icon": "zap" }
+    ],
+    "mcpServers": [
+      { "name": "channel-switcher-media", "url": "http://127.0.0.1:15729/mcp" }
+    ],
+    "statusBarItems": [
+      { "id": "active-channel", "text": "渠道切换", "icon": "zap", "alignment": "right", "command": "channel-switcher.cycle-openai" }
+    ],
+    "commands": [
+      { "id": "channel-switcher.cycle-openai", "title": "轮换 Codex 渠道" },
+      { "id": "channel-switcher.cycle-anthropic", "title": "轮换 Claude 渠道" },
+      { "id": "channel-switcher.toggle-intercept", "title": "开关 Agent 启动接管" },
+      { "id": "channel-switcher.restart-proxy", "title": "重启渠道反代" },
+      { "id": "channel-switcher.import-pvapi", "title": "从 .env 导入媒体渠道" }
+    ],
+    "hooks": [{ "event": "agent.launch.before", "onError": "pass" }],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" }
+    ],
+    "settings": [
+      { "key": "proxyPort", "title": "本机反代端口", "type": "integer", "default": 15729, "minimum": 1024, "maximum": 65535 },
+      { "key": "interceptEnabled", "title": "接管新启动 Agent", "type": "boolean", "default": true },
+      { "key": "codexCommandOverride", "title": "覆盖 Codex 渠道配置", "type": "boolean", "default": true }
+    ]
+  }
+}
