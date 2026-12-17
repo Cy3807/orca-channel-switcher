@@ -298,6 +298,8 @@ test('only explicit opt-in writes local config and port changes preserve a stabl
       [['gpt-6.3-astra', 'GPT-6.3-Astra'], ['gpt-6.2-sol', 'GPT-6.2-Sol']],
     )
     assert.ok(singleCatalog.models.every((m) => m.prefer_websockets === undefined), 'relay models omit prefer_websockets to use HTTP/SSE directly')
+    assert.ok(singleCatalog.models.every((m) => Reflect.get(m, 'support_verbosity') === false))
+    assert.deepEqual(Reflect.get(singleCatalog.models[0], 'truncation_policy'), { mode: 'bytes', limit: 10_000 })
     assert.match(await readFile(files.codex, 'utf8'), /model_provider = "custom"/)
 
     // Non-default Official is rejected (cc-switch rule: Official only allowed as #1 default)

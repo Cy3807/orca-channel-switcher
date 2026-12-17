@@ -130,9 +130,12 @@ function editToml(source: string) {
   }
 }
 
-function updateCodex(source: string, url: string | null, token: string | null, catalogPath?: string | null, officialDefault = false) {
+function updateCodex(source: string, url: string | null, token: string | null, catalogPath?: string | null, officialDefault = false, defaultModel?: string) {
   const { entries, tables, find, value, replace, insert, finish } = editToml(source)
   const extraTop: string[] = []
+  if (defaultModel && !replace(['model'], defaultModel)) {
+    extraTop.push('model = ' + JSON.stringify(defaultModel))
+  }
   if (catalogPath !== undefined) {
     if (catalogPath === null) {
       if (ownCatalogPattern.test(value(['model_catalog_json']) ?? '')) {
@@ -327,7 +330,19 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       }
       for (const entry of channelBase) {
         const baseSlug = String(entry.slug).trim()
-        const template = channel.official ? entry : sanitizeRelayEntry(entry)
+        const template = {
+          // Codex validates the whole catalog, including entries synthesized before its first login.
+          supported_reasoning_levels: [],
+          shell_type: 'shell_command',
+          supported_in_api: true,
+          support_verbosity: false,
+          truncation_policy: { mode: 'bytes', limit: 10_000 },
+          experimental_supported_tools: [],
+          ...(!entry.base_instructions && !(entry.model_messages as { instructions_template?: string } | undefined)?.instructions_template
+            ? { base_instructions: 'You are Codex, a coding assistant. Follow the project instructions and verify your work.' }
+            : {}),
+          ...(channel.official ? entry : sanitizeRelayEntry(entry)),
+        }
         // cc-switch aggregation semantics:
         // - #1 default channel (official OR relay) always exposes bare native model slugs (zero fake slug for official).
         // - Stacked relays (#2+) expose ASCII-suffixed slugs when model suffixes are enabled.
@@ -448,7 +463,7 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       }
     },
     async sync(platform: LocalPlatform, policy: RoutePolicy, port: number, token: string | null,
-      catalogChannels?: CodexCatalogChannel[] | null, useSuffixes = true) {
+      catalogChannels?: CodexCatalogChannel[] | null, useSuffixes = true, defaultModel?: string) {
       if (policy.mode === 'proxy' && !policy.channelIds.length && !catalogChannels?.length) return
       const url = policy.mode === 'proxy' ? endpoint(platform, port) : null
       if (url && !token) throw new Error('反代尚未就绪')
@@ -466,7 +481,7 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
         const source = original?.toString() ?? (platform === 'openai' ? '' : '{}')
         const officialDefault = platform === 'openai' && policy.mode === 'proxy' && !!catalogChannels?.[0]?.official
         let next: string
-        if (platform === 'openai') next = updateCodex(source, url, token, catalogPath, officialDefault)
+        if (platform === 'openai') next = updateCodex(source, url, token, catalogPath, officialDefault, defaultModel)
         else {
           const settings = claudeSettings(source)
           const env = settings.env ?? {}

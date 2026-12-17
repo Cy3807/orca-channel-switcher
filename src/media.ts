@@ -58,10 +58,11 @@ export async function loadMedia(orca: OrcaWorkerApi) {
     save(input: MediaDraft) {
       return store.saveMany([prepare(input)])
     },
-    importChannels(drafts: MediaDraft[], preferredNames: string[]) {
+    importChannels(drafts: MediaDraft[], preferredNames: string[], matchBaseUrl = false) {
       const existing = store.data().channels
       const saves = drafts.map((draft) => {
-        const previous = existing.find(({ name, kind }) => name === draft.name && kind === draft.kind)
+        const previous = existing.find(({ name, kind, baseUrl }) =>
+          name === draft.name && kind === draft.kind && (!matchBaseUrl || baseUrl === draft.baseUrl))
         return prepare(previous ? { ...draft, id: previous.id } : draft)
       })
       return store.saveMany(saves, (state, saved) => {
@@ -220,7 +221,7 @@ function headers(channel: MediaChannel, apiKey: string, alternate = false): Reco
   return google ? { 'x-goog-api-key': apiKey } : { authorization: `Bearer ${apiKey}` }
 }
 
-function requestChannel(channel: MediaChannel, apiKey: string, signal: AbortSignal) {
+function requestChannel(channel: MediaChannel, apiKey: string, signal: AbortSignal, onSubmit?: (headers: Headers) => void) {
   const origin = new URL(channel.baseUrl).origin
   return async (target: URL, body?: object | FormData) => {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -235,7 +236,10 @@ function requestChannel(channel: MediaChannel, apiKey: string, signal: AbortSign
         body: multipart ? body : body && JSON.stringify(body),
         signal, redirect: 'manual',
       })
-      if (response.ok || (!body && [301, 302, 303, 307, 308].includes(response.status))) return response
+      if (response.ok || (!body && [301, 302, 303, 307, 308].includes(response.status))) {
+        if (body && sameOrigin) onSubmit?.(response.headers)
+        return response
+      }
       await response.body?.cancel()
       if (!sameOrigin || channel.protocol !== 'gemini-native' || channel.auth || attempt
         || ![401, 403].includes(response.status)) {
@@ -627,7 +631,15 @@ async function saveAsset(asset: Asset, output: string, signal: AbortSignal) {
   }
 }
 
-export function mediaTools(store: MediaStore, pollMs = defaultVideoPollMs) {
+export type MediaCompletion = {
+  channel: MediaChannel
+  model: string
+  id?: string
+  elapsed: number
+  cost?: number
+}
+
+export function mediaTools(store: MediaStore, pollMs = defaultVideoPollMs, onCompletion?: (item: MediaCompletion) => void) {
   return {
     list() {
       const { channels, routes } = store.data()
@@ -665,7 +677,13 @@ export function mediaTools(store: MediaStore, pollMs = defaultVideoPollMs) {
         if (kind === 'image' && refs.length && channel.protocol === 'chat-completions') continue
         const model = input.model ?? channel.defaultModel
         const deadline = AbortSignal.any([signal, AbortSignal.timeout((input.timeout_seconds ?? (kind === 'video' ? 420 : 180)) * 1000)])
-        const request = requestChannel(channel, key, deadline)
+        let receiptId: string | undefined
+        let cost: number | undefined
+        const request = requestChannel(channel, key, deadline, (headers) => {
+          receiptId = headers.get('x-client-request-id') ?? undefined
+          const price = headers.get('x-actual-cost') ?? headers.get('x-usage-cost') ?? headers.get('x-sub2api-cost')
+          if (price?.trim() && Number.isFinite(Number(price)) && Number(price) >= 0) cost = Number(price)
+        })
         let asset: Asset | undefined
         let jobId: string | undefined
         try {
@@ -677,6 +695,8 @@ export function mediaTools(store: MediaStore, pollMs = defaultVideoPollMs) {
             jobId = videoResult.jobId
           }
           const bytes = await saveAsset(asset, output, deadline)
+          onCompletion?.({ channel, model, id: kind === 'image' ? receiptId : jobId, cost,
+            elapsed: Math.round(performance.now() - started) })
           return {
             path: output, bytes, channel: channel.name, model,
             elapsed_ms: Math.round(performance.now() - started),
@@ -725,6 +745,8 @@ export function mediaTools(store: MediaStore, pollMs = defaultVideoPollMs) {
         })
         asset = videoResult.asset
         const bytes = await saveAsset(asset, output, deadline)
+        onCompletion?.({ channel: selected, model: selected.defaultModel, id: rawTaskId,
+          elapsed: Math.round(performance.now() - started) })
         return {
           path: output, bytes, channel: selected.name, job_id: rawTaskId,
           elapsed_ms: Math.round(performance.now() - started),

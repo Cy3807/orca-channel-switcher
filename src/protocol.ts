@@ -1,3 +1,5 @@
+import type { MCBaseSetupState } from './mcbase-setup.ts'
+
 export const platforms = ['openai', 'anthropic', 'grok'] as const
 export type Platform = typeof platforms[number]
 export const officialDirectId = '__official_direct__'
@@ -241,7 +243,7 @@ export type ChannelBilling = {
 export type LedgerEntry = {
   id: string
   at: number
-  platform: Platform
+  platform: Platform | MediaKind
   channelId: string
   channelName: string
   model: string
@@ -255,7 +257,8 @@ export type LedgerEntry = {
   outputTokens: number
   totalTokens: number
   estimatedCostUsd: number | null
-  costSource: 'estimated' | 'subscription' | 'upstream'
+  costSource: 'estimated' | 'subscription' | 'upstream' | 'pending'
+  mediaCount?: number
   failoverFrom?: string
 }
 
@@ -280,7 +283,11 @@ export type LedgerDailyBucket = {
 export type UsageLedger = {
   entries: LedgerEntry[]
   daily: LedgerDailyBucket[]
+  mediaReceipts?: Record<string, LedgerEntry>
 }
+
+export type MediaLedgerHit = Pick<RecentHit, 'id' | 'at' | 'channelId' | 'channelName' | 'model' | 'path' | 'status' | 'latencyMs'
+  | 'requestedModel' | 'failoverFrom'> & { platform: MediaKind; mediaCount: number; usage?: undefined }
 
 export type BillingState = {
   lowBalanceThreshold: number
@@ -302,10 +309,12 @@ export type SwitcherState = Channels & {
   recentHits: Record<Platform, RecentHit[]>
   billing: BillingState
   ledger: UsageLedger
+  mcbaseSetup?: MCBaseSetupState
 }
 
 declare module 'orca' {
   interface PluginRequests {
+    'mcbase.setup': { input: undefined; output: SwitcherState }
     'channels.state': { input: undefined; output: SwitcherState }
     'channels.save': { input: ChannelDraft; output: SwitcherState }
     'channels.saveOfficial': { input: { platform: Platform; allowedModels?: string[]; modelSuffix?: string }; output: SwitcherState }

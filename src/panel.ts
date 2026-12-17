@@ -1025,7 +1025,7 @@ export function mountPanel(api: OrcaFrameApi) {
 
     const logCard = el('section', 'card', el('strong', '', `最近明细（${filteredEntries.length} 条）`))
     if (!filteredEntries.length) {
-      logCard.append(el('div', 'muted small', '该时间段内暂无经本机反代的请求记录'))
+      logCard.append(el('div', 'muted small', '该时间段内暂无请求记录'))
     } else {
       for (const entry of filteredEntries.slice(0, 100)) {
         const modelLabel = entry.requestedModel ?? entry.model
@@ -1033,7 +1033,10 @@ export function mountPanel(api: OrcaFrameApi) {
           ? '订阅'
           : entry.estimatedCostUsd !== null
             ? `${entry.costSource === 'upstream' ? '' : '≈'}${fmtMoney(entry.estimatedCostUsd, 'USD', 4)}`
-            : '—'
+            : entry.costSource === 'pending' ? '待入账' : '—'
+        const usageLabel = entry.mediaCount
+          ? `${entry.mediaCount} ${entry.platform === 'image' ? '张' : '段'}`
+          : `入${fmtTokens(entry.inputTokens)}${entry.cachedTokens ? `(缓${fmtTokens(entry.cachedTokens)})` : ''} / 出${fmtTokens(entry.outputTokens)}`
         const statusOk = entry.status !== null && entry.status < 400
         logCard.append(el('div', 'ledger-row',
           el('div', 'cluster spread',
@@ -1041,7 +1044,7 @@ export function mountPanel(api: OrcaFrameApi) {
             el('span', `small mono ${statusOk ? 'muted' : 'error'}`, `${entry.status ?? 'ERR'} · ${entry.latencyMs}ms`),
           ),
           el('div', 'cluster spread muted small mono',
-            el('span', '', `${fmtTime(entry.at)} · 入${fmtTokens(entry.inputTokens)}${entry.cachedTokens ? `(缓${fmtTokens(entry.cachedTokens)})` : ''} / 出${fmtTokens(entry.outputTokens)}`),
+            el('span', '', `${fmtTime(entry.at)} · ${usageLabel}`),
             el('span', '', costLabel),
           ),
         ))
@@ -1209,7 +1212,35 @@ export function mountPanel(api: OrcaFrameApi) {
       ...(!state.proxyRunning ? [button('重试反代', () => changed(() => api.plugin.request('proxy.restart')), 'icon', 'refresh')] : []),
     ))
     const top = main.scrollTop
+    const setup = state.mcbaseSetup
+    const setupRow = el('div', 'cluster')
+    if (tab === 'openai' && setup) {
+      if (setup.status === 'pending') {
+        setupRow.append(el('code', '', setup.code), button('在 MCBase 授权', async () => {
+          try {
+            const opened = await api.shell?.openExternal(setup.authorizationUrl)
+            if (!opened?.opened) {
+              notice = '请打开 https://ai.mcbase.net/orca-connect 并输入上方授权码'
+              renderNotice()
+            }
+          } catch {
+            notice = '请打开 https://ai.mcbase.net/orca-connect 并输入上方授权码'
+            renderNotice()
+          }
+        }))
+      } else if (setup.status === 'starting' || setup.status === 'installing') {
+        setupRow.append(el('span', 'muted', setup.status === 'starting' ? '正在连接 MCBase…' : '正在配置并验证 MCBase…'))
+      } else if (setup.status === 'done') {
+        const connected = [setup.chat && '聊天', setup.image && '生图', setup.video && '生视频'].filter(Boolean)
+        setupRow.append(el('span', setup.warning ? 'muted' : 'connected',
+          setup.warning ? `MCBase 已配置 · ${setup.warning}` : `MCBase 已接入 · ${connected.join(' / ')}`))
+      } else {
+        setupRow.append(button('一键接入 MCBase', () => changed(() => api.plugin.request('mcbase.setup'))))
+        if (setup.status === 'error') setupRow.append(el('span', 'muted', setup.message))
+      }
+    }
     main.replaceChildren(
+      ...(setupRow.childNodes.length ? [setupRow] : []),
       tab === 'antigravity' ? renderAccounts()
         : tab === 'media' ? renderMedia(state)
           : tab === 'billing' ? renderBilling(state)

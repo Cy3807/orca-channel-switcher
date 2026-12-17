@@ -1,5 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { officialDirectId, type LedgerDailyBucket, type LedgerEntry, type RecentHit, type UsageLedger, type UsageMetrics } from './protocol.ts'
+import { officialDirectId, type LedgerDailyBucket, type LedgerEntry, type MediaLedgerHit, type RecentHit, type UsageLedger, type UsageMetrics } from './protocol.ts'
 
 const storageKey = 'usageLedger'
 const maxEntries = 200
@@ -60,6 +60,7 @@ export async function loadLedger(orca: OrcaWorkerApi) {
   let ledger: UsageLedger = {
     entries: Array.isArray(saved?.entries) ? saved.entries.slice(0, maxEntries) : [],
     daily: Array.isArray(saved?.daily) ? saved.daily.slice(0, maxDays) : [],
+    mediaReceipts: saved?.mediaReceipts ?? {},
   }
   let dirty = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -85,14 +86,21 @@ export async function loadLedger(orca: OrcaWorkerApi) {
         byChannel: { ...bucket.byChannel },
       })),
     }),
-    record(hit: RecentHit, upstreamCostUsd?: number | null): LedgerEntry {
+    record(hit: RecentHit | MediaLedgerHit, upstreamCostUsd?: number | null): LedgerEntry {
       const usage: UsageMetrics = hit.usage ?? {
         inputTokens: 0, cachedTokens: 0, cacheCreationTokens: 0, outputTokens: 0, totalTokens: 0,
       }
-      const { cost, source } = estimateCost(hit.model, hit.usage, hit.channelId, upstreamCostUsd)
+      const media = 'mediaCount' in hit
+      const recent = ledger.entries.findIndex((item) => item.id === hit.id)
+      const receipts = ledger.mediaReceipts ??= {}
+      const prev = media ? receipts[hit.id] : ledger.entries[recent]
+      if (media && prev?.costSource === 'upstream' && upstreamCostUsd == null) return prev
+      const { cost, source } = media && upstreamCostUsd == null
+        ? { cost: null, source: 'pending' as const }
+        : estimateCost(hit.model, hit.usage, hit.channelId, upstreamCostUsd)
       const entry: LedgerEntry = {
         id: hit.id,
-        at: hit.at,
+        at: prev?.at ?? hit.at,
         platform: hit.platform,
         channelId: hit.channelId,
         channelName: hit.channelName,
@@ -108,12 +116,18 @@ export async function loadLedger(orca: OrcaWorkerApi) {
         totalTokens: usage.totalTokens,
         estimatedCostUsd: cost,
         costSource: source,
+        ...(media ? { mediaCount: hit.mediaCount } : {}),
         ...(hit.failoverFrom ? { failoverFrom: hit.failoverFrom } : {}),
       }
-      const existingIndex = ledger.entries.findIndex((item) => item.id === entry.id)
-      const prev = existingIndex >= 0 ? ledger.entries[existingIndex] : undefined
-      if (existingIndex >= 0) ledger.entries[existingIndex] = entry
-      else {
+      if (media) {
+        receipts[hit.id] = entry
+        const cutoff = Date.now() - maxDays * 86_400_000
+        for (const [id, row] of Object.entries(receipts)) {
+          if (row.at < cutoff) delete receipts[id]
+        }
+      }
+      if (recent >= 0) ledger.entries[recent] = entry
+      else if (!prev) {
         ledger.entries.unshift(entry)
         if (ledger.entries.length > maxEntries) ledger.entries.length = maxEntries
       }
@@ -164,7 +178,7 @@ export async function loadLedger(orca: OrcaWorkerApi) {
       clearTimeout(timer)
       timer = undefined
       dirty = false
-      ledger = { entries: [], daily: [] }
+      ledger = { entries: [], daily: [], mediaReceipts: {} }
       await orca.storage.set(storageKey, ledger)
     },
     flush,

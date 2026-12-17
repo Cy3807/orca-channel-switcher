@@ -2,16 +2,25 @@
   [string]$Repo = $(if ($env:ORCA_SWITCHER_REPO) { $env:ORCA_SWITCHER_REPO } else { "Cy3807/orca-channel-switcher" }),
   [string]$Ref = $(if ($env:ORCA_SWITCHER_REF) { $env:ORCA_SWITCHER_REF } else { "" }),
   [string]$ArchiveUrl = $(if ($env:ORCA_SWITCHER_ARCHIVE_URL) { $env:ORCA_SWITCHER_ARCHIVE_URL } else { "" }),
-  [switch]$NoApprove
+  [switch]$NoApprove,
+  [switch]$McbaseSetup,
+  [string]$PluginFolder
 )
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+if ($McbaseSetup -and -not $Ref -and -not $PluginFolder) {
+  $Ref = "v0.5.0"
+  if (-not $ArchiveUrl -and $Repo -eq "Cy3807/orca-channel-switcher") {
+    $ArchiveUrl = "https://ai.mcbase.net/guide/orca-channel-switcher-v0.5.0.zip"
+  }
+}
 if (-not $ArchiveUrl) {
-  $ArchiveUrl = "https://github.com/$Repo/archive/refs/heads/main.zip"
+  $ArchiveUrl = if ($Ref) { "https://github.com/$Repo/archive/$Ref.zip" } else { "https://github.com/$Repo/archive/refs/heads/main.zip" }
 }
 $InstallSource = if ($Ref) { "$Repo@$Ref" } else { $Repo }
+if ($PluginFolder) { $InstallSource = $PluginFolder }
 
 function Write-Info($Message) { Write-Host "[orca-channel-switcher] $Message" -ForegroundColor Cyan }
 function Write-Ok($Message)   { Write-Host "[orca-channel-switcher] $Message" -ForegroundColor Green }
@@ -54,6 +63,41 @@ function Find-OrcaCli {
 }
 
 $OrcaBin = Find-OrcaCli
+if ($McbaseSetup) {
+  $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+  if ($arch -notin @("Arm64", "X64")) { Fail "当前 CPU 架构没有 Orca 桌面安装包" }
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("mcbase-orca-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    if (-not $OrcaBin) {
+      Write-Info "安装 Orca 桌面客户端"
+      $asset = if ($arch -eq "Arm64") { "orca-windows-setup-arm64.exe" } else { "orca-windows-setup.exe" }
+      $installer = Join-Path $tmp "OrcaSetup.exe"
+      Invoke-WebRequest -Uri "https://github.com/stablyai/orca/releases/latest/download/$asset" -OutFile $installer -UseBasicParsing
+      $process = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru
+      if ($process.ExitCode -ne 0) { Fail "Orca 安装程序退出码：$($process.ExitCode)" }
+      $OrcaBin = Find-OrcaCli
+    }
+    $codexDir = Join-Path $env:LOCALAPPDATA "Programs\MCBaseCodex"
+    $codexBin = Join-Path $codexDir "codex.exe"
+    if (-not (Get-Command codex -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $codexBin)) {
+      Write-Info "安装 Codex CLI"
+      $triple = if ($arch -eq "Arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+      Invoke-WebRequest -Uri "https://github.com/openai/codex/releases/latest/download/codex-$triple.exe" -OutFile (Join-Path $tmp "codex.exe") -UseBasicParsing
+      New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
+      Move-Item -Path (Join-Path $tmp "codex.exe") -Destination $codexBin
+    }
+    if (Test-Path -LiteralPath $codexBin) {
+      $env:Path = "$codexDir;$env:Path"
+      $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+      if (($userPath -split ";") -notcontains $codexDir) {
+        [Environment]::SetEnvironmentVariable("Path", ("$userPath;$codexDir".Trim(";")), "User")
+      }
+    }
+  } finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
 if (-not $OrcaBin) {
   Fail "未找到 Orca CLI。请先下载并打开 Orca：https://orca.dev"
 }
@@ -72,6 +116,13 @@ function Invoke-Orca {
   return [PSCustomObject]@{ Output = $output; Code = $code }
 }
 
+if ($McbaseSetup -and (Invoke-Orca @("plugin", "list", "--json")).Code -ne 0) {
+  Invoke-Orca @("open") | Out-Null
+  for ($attempt = 0; $attempt -lt 45; $attempt++) {
+    if ((Invoke-Orca @("plugin", "list", "--json")).Code -eq 0) { break }
+    Start-Sleep -Seconds 1
+  }
+}
 $sys = Invoke-Orca @("plugin", "system", "on", "--json")
 if ($sys.Code -ne 0) {
   Fail "无法连接到 Orca，请先打开 Orca 桌面客户端后重新运行此脚本。"
@@ -122,6 +173,11 @@ if ($existing -match 'local\.channel-switcher') {
   Write-Warn "检测到已安装本地开发版 local.channel-switcher，为避免端口 15729 冲突，建议按需在 Orca 中停用或卸载旧版。"
 }
 
+if ($McbaseSetup) {
+  $orcaHome = Join-Path $env:USERPROFILE ".orca"
+  New-Item -ItemType Directory -Path $orcaHome -Force | Out-Null
+  New-Item -ItemType File -Path (Join-Path $orcaHome "mcbase-setup-pending") -Force | Out-Null
+}
 Write-Info "正在从 $InstallSource 安装渠道切换插件..."
 $result = Install-Target $InstallSource
 if ($result.Pending) { exit 0 }
@@ -161,4 +217,8 @@ $pluginKey = if ($result.PluginKey) { $result.PluginKey } else { "cy3807.channel
 Invoke-Orca @("plugin", "open", $pluginKey) | Out-Null
 
 Write-Ok "安装完成！插件已启用 ($pluginKey)。"
-Write-Ok "请在 Orca 右侧边栏点击闪电图标「渠道切换」，添加 API 渠道并点击设置按钮「一键接入」。"
+if ($McbaseSetup) {
+  Write-Ok "到 Orca 的「渠道切换」面板，在 MCBase 登录并确认授权。"
+} else {
+  Write-Ok "请在 Orca 右侧边栏点击闪电图标「渠道切换」，添加 API 渠道并点击设置按钮「一键接入」。"
+}

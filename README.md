@@ -7,15 +7,35 @@
 
 ## 一键安装
 
+### 从零安装并接入 MCBase
+
+把对应命令交给目标电脑上能运行终端的 Agent，或自行执行。脚本按需安装 Orca 和 Codex CLI，并打开「渠道切换」。在面板点「在 MCBase 授权」，用自己的 MCBase 账号登录并确认一次。
+
+**macOS / Linux**
+
+```bash
+curl -fsSL https://ai.mcbase.net/guide/install.sh | bash -s -- --mcbase
+```
+
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((irm https://ai.mcbase.net/guide/install.ps1))) -McbaseSetup
+```
+
+完成后可直接使用 Codex。账号可用的聊天、生图和生视频分组会自动配置，媒体工具使用 Orca 全局 MCP，已完成的生成会进入插件账本。API Key 由插件直接存入 Orca 密钥库。
+
+### 已有 Orca，只安装插件
+
 先打开 **Orca** 客户端，然后在终端中执行对应命令：
 
-### macOS / Linux
+**macOS / Linux**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.sh | bash
 ```
 
-### Windows (PowerShell)
+**Windows PowerShell**
 
 ```powershell
 irm https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.ps1 | iex
