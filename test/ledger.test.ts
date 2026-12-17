@@ -11,7 +11,7 @@ test('media receipts update the settled charge without counting a generation twi
       const ledger = await loadLedger(api)
       const hit: MediaLedgerHit = {
         id: 'media:video:job', at: Date.now(), platform: 'video', channelId: 'video',
-        channelName: 'MCBase 生视频', model: 'muse-video', path: '/v1/videos',
+        channelName: 'Demo Video', model: 'muse-video', path: '/v1/videos',
         status: 200, latencyMs: 1200, mediaCount: 1,
       }
       assert.equal(ledger.record(hit).costSource, 'pending')
