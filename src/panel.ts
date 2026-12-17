@@ -290,6 +290,8 @@ export function mountPanel(api: OrcaFrameApi) {
     disableUp?: boolean
     disableDown?: boolean
     disabled?: boolean
+    lockedAction?: { label: string; press: () => void; primary?: boolean }
+    extraRow?: HTMLElement
   }
 
   function channelCard(channel: Channel | MediaChannel | OfficialCardItem, index: number, length: number,
@@ -312,9 +314,17 @@ export function mountPanel(api: OrcaFrameApi) {
       : 'protocol' in channel ? `${channel.defaultModel} · ${channel.protocol}` : channel.baseUrl
     const leftControls = el('div', 'cluster')
     const { quick, test, remove } = actions
-    if (quick) leftControls.append(button(
-      index === 0 && !disabled ? (layout?.primaryLabel ?? '当前默认') : (layout?.setPrimaryLabel ?? '设为默认'),
-      () => changed(quick), '', undefined, disabled || index === 0))
+    if (disabled && layout?.lockedAction) {
+      leftControls.append(button(
+        layout.lockedAction.label,
+        layout.lockedAction.press,
+        layout.lockedAction.primary ? 'primary' : '',
+      ))
+    } else if (quick) {
+      leftControls.append(button(
+        index === 0 && !disabled ? (layout?.primaryLabel ?? '当前默认') : (layout?.setPrimaryLabel ?? '设为默认'),
+        () => changed(quick), '', undefined, disabled || index === 0))
+    }
     if (order && length > 1) {
       leftControls.append(button('上移', () => changed(() => actions.move(-1)), 'icon', 'up', layout?.disableUp ?? index === 0))
       leftControls.append(button('下移', () => changed(() => actions.move(1)), 'icon', 'down', layout?.disableDown ?? order === length))
@@ -325,6 +335,7 @@ export function mountPanel(api: OrcaFrameApi) {
       ? el('div', 'card-actions', leftControls, button('删除', () => confirmRemove(channel.name, remove), 'icon danger card-delete', 'trash'))
       : el('div', 'card-actions', leftControls)
     const card = el('article', disabled ? 'card disabled' : order ? 'card selected' : 'card', title, el('div', 'muted small', detail), controls)
+    if (layout?.extraRow) card.insertBefore(layout.extraRow, controls)
     if (billingInfo?.ok) {
       const rem = billingInfo.remaining ?? billingInfo.balance
       const isLow = rem !== null && lowThreshold > 0 && rem < lowThreshold
@@ -602,7 +613,10 @@ export function mountPanel(api: OrcaFrameApi) {
       ? snapshot.workspaceOverrides[workspaceId][platform] : undefined
     const policy = override ?? snapshot.globalRoutes[platform]
     const update = (next: RoutePolicy | null) => api.plugin.request('channels.route', { platform, policy: next, ...(workspaceId ? { workspaceId } : {}) })
-    const officialLoggedIn = snapshot.officialAuth?.[platform]?.loggedIn ?? false
+    const officialAuth = snapshot.officialAuth?.[platform]
+    const officialLoggedIn = officialAuth?.loggedIn ?? false
+    const officialAccount = officialAuth?.account
+    const codexLogin = platform === 'openai' ? snapshot.codexLogin : undefined
     const chain = officialLoggedIn
       ? activeChainIds(policy)
       : activeChainIds(policy).filter((item) => item !== officialDirectId)
@@ -619,7 +633,11 @@ export function mountPanel(api: OrcaFrameApi) {
       id: officialDirectId,
       name: officialDirectName,
       official: true,
-      detail: !officialLoggedIn ? '未登录 · 已关闭' : (officialAggregated ? '原生账号 · 裸模型透传' : '原生账号直连'),
+      detail: !officialLoggedIn
+        ? '未登录 · 已关闭'
+        : officialAccount
+          ? (officialAggregated ? `${officialAccount} · 裸模型透传` : officialAccount)
+          : (officialAggregated ? '原生账号 · 裸模型透传' : '原生账号直连'),
       allowedModels: officialLoggedIn ? officialModels : [],
     }
     const items: (Channel | OfficialCardItem)[] = [
@@ -667,6 +685,42 @@ export function mountPanel(api: OrcaFrameApi) {
       const modelSuffix = !isOfficial && suffixEnabled && ((platform === 'openai' && policy.mode === 'proxy' && isStacked) || hasCustomSuffix)
         ? tags.get(channel.id)?.tag
         : undefined
+      let codexLoginRow: HTMLElement | undefined
+      if (isOfficial && !officialLoggedIn && platform === 'openai' && codexLogin) {
+        if (codexLogin.status === 'starting') {
+          codexLoginRow = el('div', 'cluster', el('span', 'muted small', '正在启动 Orca 登录…'))
+        } else if (codexLogin.status === 'pending') {
+          codexLoginRow = el('div', 'cluster')
+          if (codexLogin.code) {
+            codexLoginRow.append(
+              el('code', '', codexLogin.code),
+              button('复制', async () => {
+                try {
+                  await navigator.clipboard?.writeText(codexLogin.code)
+                  notice = '已复制登录码'
+                } catch {
+                  notice = `请手动复制登录码：${codexLogin.code}`
+                }
+                renderNotice()
+              }),
+            )
+          }
+          codexLoginRow.append(button('打开登录页', async () => {
+            try {
+              const opened = await api.shell?.openExternal(codexLogin.url)
+              if (!opened?.opened) {
+                notice = `请打开 ${codexLogin.url}`
+                renderNotice()
+              }
+            } catch {
+              notice = `请打开 ${codexLogin.url}`
+              renderNotice()
+            }
+          }, 'primary'))
+        } else if (codexLogin.status === 'error') {
+          codexLoginRow = el('div', 'error small', codexLogin.message)
+        }
+      }
       const layout: CardLayout = {
         rankLabel: index === 0
           ? (isOfficial ? (chain.length === 1 ? '原生直连' : '默认') : '#1 默认')
@@ -676,6 +730,12 @@ export function mountPanel(api: OrcaFrameApi) {
         ...(isOfficial && !officialLoggedIn ? {
           disabled: true,
           setPrimaryLabel: '未登录',
+          ...(platform === 'openai' ? {
+            lockedAction: codexLogin && (codexLogin.status === 'starting' || codexLogin.status === 'pending')
+              ? { label: '取消登录', press: () => void changed(() => api.plugin.request('codex.loginCancel')) }
+              : { label: '登录解锁', press: () => void changed(() => api.plugin.request('codex.login')), primary: true },
+          } : {}),
+          ...(codexLoginRow ? { extraRow: codexLoginRow } : {}),
         } : {}),
         ...(officialAggregated ? {
           disableUp: index <= 1,
@@ -1212,35 +1272,7 @@ export function mountPanel(api: OrcaFrameApi) {
       ...(!state.proxyRunning ? [button('重试反代', () => changed(() => api.plugin.request('proxy.restart')), 'icon', 'refresh')] : []),
     ))
     const top = main.scrollTop
-    const setup = state.mcbaseSetup
-    const setupRow = el('div', 'cluster')
-    if (tab === 'openai' && setup) {
-      if (setup.status === 'pending') {
-        setupRow.append(el('code', '', setup.code), button('在 MCBase 授权', async () => {
-          try {
-            const opened = await api.shell?.openExternal(setup.authorizationUrl)
-            if (!opened?.opened) {
-              notice = '请打开 https://ai.mcbase.net/orca-connect 并输入上方授权码'
-              renderNotice()
-            }
-          } catch {
-            notice = '请打开 https://ai.mcbase.net/orca-connect 并输入上方授权码'
-            renderNotice()
-          }
-        }))
-      } else if (setup.status === 'starting' || setup.status === 'installing') {
-        setupRow.append(el('span', 'muted', setup.status === 'starting' ? '正在连接 MCBase…' : '正在配置并验证 MCBase…'))
-      } else if (setup.status === 'done') {
-        const connected = [setup.chat && '聊天', setup.image && '生图', setup.video && '生视频'].filter(Boolean)
-        setupRow.append(el('span', setup.warning ? 'muted' : 'connected',
-          setup.warning ? `MCBase 已配置 · ${setup.warning}` : `MCBase 已接入 · ${connected.join(' / ')}`))
-      } else {
-        setupRow.append(button('一键接入 MCBase', () => changed(() => api.plugin.request('mcbase.setup'))))
-        if (setup.status === 'error') setupRow.append(el('span', 'muted', setup.message))
-      }
-    }
     main.replaceChildren(
-      ...(setupRow.childNodes.length ? [setupRow] : []),
       tab === 'antigravity' ? renderAccounts()
         : tab === 'media' ? renderMedia(state)
           : tab === 'billing' ? renderBilling(state)

@@ -4,6 +4,7 @@ import { link, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { codexContextLimits, type CodexContext, type LocalConfigStatus, type LocalPlatform, type OfficialAuthStatus, type Platform, type RoutePolicy } from './protocol.ts'
+import type { ManagedAuthSummary } from './antigravity.ts'
 import { matchesModel } from './proxy.ts'
 
 export type CodexCatalogChannel = {
@@ -516,7 +517,7 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
         throw new Error('无法还原本机配置，请检查备份')
       }
     },
-    async inspectOfficialAuth(managed?: Partial<Record<Platform, boolean>>): Promise<Record<Platform, OfficialAuthStatus>> {
+    async inspectOfficialAuth(managed?: ManagedAuthSummary): Promise<Record<Platform, OfficialAuthStatus>> {
       const [codexAuth, claudeCreds, claudeJson, grokSettings] = await Promise.all([
         readJsonObject(join(home, '.codex', 'auth.json')),
         readJsonObject(join(home, '.claude', '.credentials.json')),
@@ -527,13 +528,22 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       const codexTokens = codexAuth?.tokens && typeof codexAuth.tokens === 'object' && !Array.isArray(codexAuth.tokens)
         ? codexAuth.tokens as Record<string, unknown>
         : null
-      const openai: OfficialAuthStatus = nonEmptyString(codexAuth?.OPENAI_API_KEY) || nonEmptyString(env.OPENAI_API_KEY)
-        ? { loggedIn: true, source: 'api-key' }
-        : nonEmptyString(codexTokens?.access_token) || nonEmptyString(codexTokens?.refresh_token)
+      let openai: OfficialAuthStatus
+      if (managed) {
+        openai = managed.openai.loggedIn
+          ? {
+              loggedIn: true,
+              source: managed.openai.source ?? 'managed',
+              ...(managed.openai.account ? { account: managed.openai.account } : {}),
+            }
+          : { loggedIn: false, source: 'none' }
+      } else {
+        openai = nonEmptyString(codexTokens?.access_token) || nonEmptyString(codexTokens?.refresh_token)
           ? { loggedIn: true, source: 'oauth' }
-          : managed?.openai
-            ? { loggedIn: true, source: 'managed' }
+          : nonEmptyString(codexAuth?.OPENAI_API_KEY)
+            ? { loggedIn: true, source: 'api-key' }
             : { loggedIn: false, source: 'none' }
+      }
 
       const claudeOauth = claudeCreds?.claudeAiOauth && typeof claudeCreds.claudeAiOauth === 'object' && !Array.isArray(claudeCreds.claudeAiOauth)
         ? claudeCreds.claudeAiOauth as Record<string, unknown>
@@ -541,63 +551,73 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       const claudeAccount = claudeJson?.oauthAccount && typeof claudeJson.oauthAccount === 'object' && !Array.isArray(claudeJson.oauthAccount)
         ? claudeJson.oauthAccount as Record<string, unknown>
         : null
-      const anthropic: OfficialAuthStatus = nonEmptyString(claudeOauth?.accessToken)
-        || nonEmptyString(claudeOauth?.refreshToken)
-        || nonEmptyString(claudeCreds?.oauthToken)
-        || nonEmptyString(claudeAccount?.accountUuid)
-        || nonEmptyString(claudeAccount?.emailAddress)
-        || nonEmptyString(env.CLAUDE_CODE_OAUTH_TOKEN)
-        ? { loggedIn: true, source: 'oauth' }
-        : nonEmptyString(claudeJson?.primaryApiKey) || nonEmptyString(env.ANTHROPIC_API_KEY)
-          ? { loggedIn: true, source: 'api-key' }
-          : managed?.anthropic
-            ? { loggedIn: true, source: 'managed' }
+      const anthropic: OfficialAuthStatus = managed?.anthropic.loggedIn
+        ? {
+            loggedIn: true,
+            source: managed.anthropic.source ?? 'managed',
+            ...(managed.anthropic.account ? { account: managed.anthropic.account } : {}),
+          }
+        : nonEmptyString(claudeOauth?.accessToken)
+          || nonEmptyString(claudeOauth?.refreshToken)
+          || nonEmptyString(claudeCreds?.oauthToken)
+          || nonEmptyString(claudeAccount?.accountUuid)
+          || nonEmptyString(claudeAccount?.emailAddress)
+          || nonEmptyString(env.CLAUDE_CODE_OAUTH_TOKEN)
+          ? { loggedIn: true, source: 'oauth' }
+          : nonEmptyString(claudeJson?.primaryApiKey) || nonEmptyString(env.ANTHROPIC_API_KEY)
+            ? { loggedIn: true, source: 'api-key' }
             : { loggedIn: false, source: 'none' }
 
       const grok: OfficialAuthStatus = nonEmptyString(grokSettings?.apiKey)
         || nonEmptyString(env.XAI_API_KEY)
         || nonEmptyString(env.GROK_API_KEY)
         ? { loggedIn: true, source: 'api-key' }
-        : managed?.grok
-          ? { loggedIn: true, source: 'managed' }
-          : { loggedIn: false, source: 'none' }
+        : { loggedIn: false, source: 'none' }
 
       return { openai, anthropic, grok }
     },
-    async resolveLocalAuthTokens(platform: Platform): Promise<string[]> {
+    async resolveLocalAuthTokens(platform: Platform, codexHome?: string): Promise<string[]> {
       if (platform !== 'openai') return []
       const tokens: string[] = []
-      try {
-        const raw = await readFile(join(home, '.codex', 'auth.json'))
-        if (raw) {
+      const candidates = codexHome
+        ? [join(codexHome, 'auth.json'), join(home, '.codex', 'auth.json')]
+        : [join(home, '.codex', 'auth.json')]
+      for (const authPath of new Set(candidates)) {
+        try {
+          const raw = await readFile(authPath)
+          if (!raw) continue
           const parsed = JSON.parse(raw.toString('utf8')) as {
             OPENAI_API_KEY?: unknown
             tokens?: { access_token?: unknown }
           }
-          if (typeof parsed.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim()) {
+          if (typeof parsed.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim() && !tokens.includes(parsed.OPENAI_API_KEY.trim())) {
             tokens.push(parsed.OPENAI_API_KEY.trim())
           }
-          if (typeof parsed.tokens?.access_token === 'string' && parsed.tokens.access_token.trim()) {
+          if (typeof parsed.tokens?.access_token === 'string' && parsed.tokens.access_token.trim() && !tokens.includes(parsed.tokens.access_token.trim())) {
             tokens.push(parsed.tokens.access_token.trim())
           }
+        } catch {
+          // Ignore unreadable or missing auth.json
         }
-      } catch {
-        // Ignore unreadable or missing auth.json
       }
       const envKey = env.OPENAI_API_KEY?.trim()
       if (envKey && !tokens.includes(envKey)) tokens.push(envKey)
       return tokens
     },
-    async resolveOfficialUpstream(platform: Platform): Promise<{
+    async resolveOfficialUpstream(platform: Platform, codexHome?: string): Promise<{
       baseUrl: string
       apiKey: string
       extraHeaders?: Record<string, string>
       stripVersionPrefix?: boolean
     } | null> {
       if (platform === 'openai') {
-        try {
-          const raw = await readFile(join(home, '.codex', 'auth.json'))
-          if (raw) {
+        const candidates = codexHome
+          ? [join(codexHome, 'auth.json'), join(home, '.codex', 'auth.json')]
+          : [join(home, '.codex', 'auth.json')]
+        for (const authPath of new Set(candidates)) {
+          try {
+            const raw = await readFile(authPath)
+            if (!raw) continue
             const parsed = JSON.parse(raw.toString('utf8')) as {
               OPENAI_API_KEY?: unknown
               tokens?: { access_token?: unknown; account_id?: unknown }
@@ -617,9 +637,9 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
                 stripVersionPrefix: true,
               }
             }
+          } catch {
+            // Try next candidate
           }
-        } catch {
-          // Fall through to env check or null
         }
         const envKey = env.OPENAI_API_KEY?.trim()
         return envKey ? { baseUrl: 'https://api.openai.com/v1', apiKey: envKey } : null

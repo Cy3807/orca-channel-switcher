@@ -1,18 +1,16 @@
 import { randomBytes } from 'node:crypto'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { loadChannels } from './channels.ts'
-import { antigravity, inspectManagedAuth } from './antigravity.ts'
+import { antigravity, inspectManagedAuth, startCodexLogin, type ManagedAuthSummary } from './antigravity.ts'
 import { loadBilling, probeChannelBilling, type BillingTarget } from './billing.ts'
 import { loadLedger } from './ledger.ts'
 import { loadMedia, mediaTools, probeMedia, type MediaCompletion } from './media.ts'
-import { setTimeout as delay } from 'node:timers/promises'
 import { importPvapi, pvapiPath } from './media-import.ts'
 import { localConfig } from './local-config.ts'
 import { mcpHandler } from './mcp.ts'
-import { consumeSetupMarker, mcbaseBaseUrl, pairMCBase, verifyMCBase, type MCBaseChannel, type MCBaseSetupState } from './mcbase-setup.ts'
 import { directLaunch, interceptLaunch, isLocalWorkspace, launchPlatform } from './launch-hook.ts'
 import { probe, startProxy } from './proxy.ts'
-import { officialDirectId, type LocalPlatform, type MediaLedgerHit, type OfficialAuthStatus, type Platform, type RecentHit, type RoutePolicy, type SwitcherState } from './protocol.ts'
+import { officialDirectId, type CodexLoginState, type LocalPlatform, type MediaLedgerHit, type OfficialAuthStatus, type Platform, type RecentHit, type RoutePolicy, type SwitcherState } from './protocol.ts'
 
 const defaultPort = 15729
 const maxRecentHits = 100
@@ -29,7 +27,7 @@ export default function activate(orca: OrcaWorkerApi) {
 export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: NodeJS.ProcessEnv) {
   const config = localConfig(home, env)
   const useManagedCli = home === undefined
-  let managedAuthCache: { value: { openai: boolean; anthropic: boolean }; at: number } | null = null
+  let managedAuthCache: { value: ManagedAuthSummary | undefined; at: number } | null = null
   async function readManagedAuth(force = false) {
     if (!useManagedCli) return undefined
     const now = Date.now()
@@ -38,7 +36,10 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     managedAuthCache = { value, at: Date.now() }
     return value
   }
-  let officialAuth: Record<Platform, OfficialAuthStatus> = await config.inspectOfficialAuth(await readManagedAuth(true))
+  let managedCodexHome: string | undefined
+  const initialManaged = await readManagedAuth(true)
+  managedCodexHome = initialManaged?.openai.home
+  let officialAuth: Record<Platform, OfficialAuthStatus> = await config.inspectOfficialAuth(initialManaged)
   const [channels, media, billing, ledger, savedSync] = await Promise.all([
     loadChannels(orca, (platform) => officialAuth[platform].loggedIn), loadMedia(orca), loadBilling(orca), loadLedger(orca),
     orca.storage.get('syncLocalConfig') as Promise<Partial<Record<LocalPlatform, boolean>> | null>,
@@ -53,10 +54,9 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
   const mcp = mcpHandler(mediaTools(media, undefined, recordMedia))
   const subscriptions: Disposable[] = []
   const lifetime = new AbortController()
-  const mcbaseBundleKey = 'mcbase.setup.bundle'
-  let mcbaseSetup = (await orca.storage.get('mcbase.setup.result') as MCBaseSetupState | null)
-    ?? { status: 'idle' }
-  let mcbaseTask: Promise<void> | undefined
+  let codexLogin: CodexLoginState = { status: 'idle' }
+  let codexLoginAbort: AbortController | undefined
+  let codexLoginTask: Promise<void> | undefined
   let server: Awaited<ReturnType<typeof startProxy>> | undefined
   let revision = Date.now()
   let port = defaultPort
@@ -77,7 +77,9 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
   }
 
   async function refreshOfficialAuth(forceManaged = false) {
-    officialAuth = await config.inspectOfficialAuth(await readManagedAuth(forceManaged))
+    const managed = await readManagedAuth(forceManaged)
+    managedCodexHome = managed?.openai.home
+    officialAuth = await config.inspectOfficialAuth(managed)
     const changedPlatforms = await channels.enforceOfficialAuth()
     if (changedPlatforms.length && server) {
       for (const platform of localPlatforms) {
@@ -95,7 +97,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     return { ...channels.data(), media: media.data(), revision, port, interceptEnabled, proxyError,
       proxyRunning: server !== undefined, ...local, officialAuth, syncLocalConfig,
       recentHits: { openai: [...recentHits.openai], anthropic: [...recentHits.anthropic], grok: [...recentHits.grok] },
-      billing: billing.data(), ledger: ledger.data(), mcbaseSetup }
+      billing: billing.data(), ledger: ledger.data(), codexLogin }
   }
 
   function broadcast() {
@@ -132,34 +134,8 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
       path: kind === 'image' ? '/v1/images/generations' : '/v1/videos',
       status: 200, latencyMs: elapsed, mediaCount: 1,
     }
-    const recorded = ledger.record(hit, cost)
+    ledger.record(hit, cost)
     broadcast()
-    const key = media.key(channel.id)
-    if (!key || !id || channel.baseUrl !== mcbaseBaseUrl || recorded.costSource === 'upstream') return
-    void (async () => {
-      const url = new URL(mcbaseBaseUrl + '/usage/media')
-      url.search = new URLSearchParams({ id, kind }).toString()
-      for (const wait of [300, 1500, 3000, 6000]) {
-        await delay(wait, undefined, { signal: lifetime.signal })
-        const res = await fetch(url, {
-          headers: { Authorization: 'Bearer ' + key }, redirect: 'error',
-          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]),
-        })
-        if (!res.ok) {
-          await res.body?.cancel()
-          if (res.status === 404 || res.status >= 500) continue
-          return
-        }
-        const result = await res.json()
-        const amount = result?.data?.actual_cost
-        const count = result?.data?.count
-        if (result?.code === 0 && Number.isFinite(amount) && amount >= 0 && Number.isInteger(count) && count > 0) {
-          ledger.record({ ...hit, mediaCount: count }, amount)
-          broadcast()
-        }
-        return
-      }
-    })().catch(() => {})
   }
 
   function shortChannelLabel(active?: { id: string; name: string }) {
@@ -254,10 +230,10 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     try {
       server = await startProxy(port, {
         token,
-        extraTokens: config.resolveLocalAuthTokens,
+        extraTokens: (platform) => config.resolveLocalAuthTokens(platform, managedCodexHome),
         mcp,
         upstream: channels.upstream,
-        officialUpstream: config.resolveOfficialUpstream,
+        officialUpstream: (platform) => config.resolveOfficialUpstream(platform, managedCodexHome),
         onHit: recordHit,
         health: () => ({
           openaiChannel: channels.active('openai')?.name ?? null,
@@ -365,59 +341,34 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     pendingPortSync.delete(platform)
   }
 
-  async function installMCBase(bundle: MCBaseChannel[]) {
-    const chat = bundle.find(({ kind }) => kind === 'chat')
-    if (chat) {
-      if (!server) throw new Error('Orca 渠道反代未启动，请检查本机端口后重试')
-      const name = 'MCBase ' + chat.group
-      const note = 'MCBase 一键接入'
-      const isManaged = (item: { platform: string; baseUrl: string; name: string; note: string }) =>
-        item.platform === 'openai' && item.baseUrl === mcbaseBaseUrl && item.name === name && item.note === note
-      const previous = channels.data().channels.find(isManaged)
-      await channels.save({
-        id: previous?.id, platform: 'openai', note,
-        name, baseUrl: mcbaseBaseUrl, apiKey: chat.api_key,
-        allowedModels: [chat.model, 'gpt-6.3-astra'],
+  function beginCodexLogin() {
+    if (codexLoginTask) return
+    const controller = new AbortController()
+    codexLoginAbort = controller
+    const combined = AbortSignal.any([lifetime.signal, controller.signal])
+    const update = (next: CodexLoginState) => { codexLogin = next; broadcast() }
+    codexLoginTask = (async () => {
+      await startCodexLogin(combined, update)
+      if (lifetime.signal.aborted) return
+      await enqueue(async () => {
+        codexLogin = { status: 'idle' }
+        await refreshOfficialAuth(true)
+        await publish()
       })
-      const installed = channels.data().channels.find(isManaged)
-      if (!installed) throw new Error('无法保存 MCBase 聊天渠道')
-      const existing = channels.resolve('openai').channelIds.filter((id) => id !== installed.id && id !== officialDirectId)
-      await channels.setRoute('openai', { mode: 'proxy', channelIds: [installed.id, ...existing] })
-      await setSync('openai', true, false, chat.model)
-    }
-    const presets = bundle.flatMap((channel) => channel.kind === 'chat' ? [] : [{
-      name: 'MCBase ' + channel.group, baseUrl: mcbaseBaseUrl, apiKey: channel.api_key,
-      kind: channel.kind, defaultModel: channel.model,
-      protocol: channel.kind === 'image' ? 'openai-images' as const : 'openai-videos' as const,
-    }])
-    if (presets.length) await media.importChannels(presets, presets.map(({ name }) => name), true)
+    })().catch((error) => {
+      if (lifetime.signal.aborted) return
+      if (controller.signal.aborted) update({ status: 'idle' })
+      else update({ status: 'error', message: error instanceof Error ? error.message : 'Codex 登录失败' })
+    }).finally(() => {
+      if (codexLoginAbort === controller) codexLoginAbort = undefined
+      codexLoginTask = undefined
+    })
   }
 
-  function startMCBase() {
-    if (mcbaseTask) return
-    const update = (next: MCBaseSetupState) => { mcbaseSetup = next; broadcast() }
-    mcbaseTask = (async () => {
-      const saved = await orca.secrets.get(mcbaseBundleKey)
-      const bundle = saved ? JSON.parse(saved) as MCBaseChannel[] : await pairMCBase(lifetime.signal, update)
-      if (lifetime.signal.aborted) return
-      if (!saved) await orca.secrets.set(mcbaseBundleKey, JSON.stringify(bundle))
-      update({ status: 'installing' })
-      await enqueue(() => installMCBase(bundle))
-      const result: MCBaseSetupState = {
-        status: 'done', chat: bundle.some(({ kind }) => kind === 'chat'),
-        image: bundle.some(({ kind }) => kind === 'image'), video: bundle.some(({ kind }) => kind === 'video'),
-      }
-      await verifyMCBase(bundle, lifetime.signal).catch((error) => {
-        result.warning = error instanceof Error ? error.message : '连接检查未通过'
-      })
-      await orca.storage.set('mcbase.setup.result', result)
-      await orca.secrets.delete(mcbaseBundleKey)
-      update(result)
-      startBillingInterval()
-      await refreshBilling().catch(() => {})
-    })().catch((error) => {
-      if (!lifetime.signal.aborted) update({ status: 'error', message: error instanceof Error ? error.message : 'MCBase 接入失败' })
-    }).finally(() => { mcbaseTask = undefined })
+  function cancelCodexLogin() {
+    codexLoginAbort?.abort()
+    codexLogin = { status: 'idle' }
+    broadcast()
   }
 
   async function changeRoutes<T>(action: () => Promise<T>) {
@@ -455,6 +406,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
   }
 
   stop = async () => {
+    codexLoginAbort?.abort()
     lifetime.abort()
     clearTimeout(hitTimer)
     clearTimeout(billingStartTimer)
@@ -495,8 +447,12 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
       }))
     }),
     orca.panels.handle('channels.state', () => enqueue(async () => snapshot())),
-    orca.panels.handle('mcbase.setup', () => {
-      startMCBase()
+    orca.panels.handle('codex.login', () => {
+      beginCodexLogin()
+      return enqueue(snapshot)
+    }),
+    orca.panels.handle('codex.loginCancel', () => {
+      cancelCodexLogin()
       return enqueue(snapshot)
     }),
     orca.panels.handle('channels.save', (input) => mutate(() => changeRoutes(() => channels.save(input)))),
@@ -583,9 +539,6 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     await channels.enforceOfficialAuth()
     return applySettings(true, true)
   }), refreshWorkspaces()])
-  if (await consumeSetupMarker(home)) {
-    if (mcbaseSetup.status !== 'done' || await orca.secrets.get(mcbaseBundleKey)) startMCBase()
-  }
   if ((channels.data().channels.length || media.data().channels.length) && !lifetime.signal.aborted) {
     billingStartTimer = setTimeout(() => { void refreshBilling().catch(() => {}) }, 1500)
     billingStartTimer.unref?.()

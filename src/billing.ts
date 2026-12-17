@@ -139,22 +139,28 @@ export async function probeChannelBilling(target: BillingTarget, signal: AbortSi
       const usage = record(sub.body.usage)
       const remaining = num(sub.body.remaining) ?? num(quota?.remaining) ?? num(sub.body.balance)
       const balance = num(sub.body.balance) ?? remaining
+      const mode = str(sub.body.mode)
+      const planName = str(sub.body.planName)
+      const today = parsePeriod(usage?.today)
+      const total = parsePeriod(usage?.total)
+      const daily = parseDaily(sub.body.daily_usage)
+      const models = parseModels(sub.body.model_stats)
       return {
         ...base,
         ok: true,
         supported: true,
         source: 'sub2api',
-        mode: str(sub.body.mode),
-        planName: str(sub.body.planName),
+        ...(mode === undefined ? {} : { mode }),
+        ...(planName === undefined ? {} : { planName }),
         balance,
         remaining,
         quotaLimit: num(quota?.limit),
         quotaUsed: num(quota?.used),
         unit: str(sub.body.unit) ?? str(quota?.unit) ?? 'USD',
-        today: parsePeriod(usage?.today),
-        total: parsePeriod(usage?.total),
-        daily: parseDaily(sub.body.daily_usage),
-        models: parseModels(sub.body.model_stats),
+        ...(today === undefined ? {} : { today }),
+        ...(total === undefined ? {} : { total }),
+        ...(daily === undefined ? {} : { daily }),
+        ...(models === undefined ? {} : { models }),
       }
     }
     if (sub.status === 401 || sub.status === 403) {

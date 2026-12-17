@@ -1,5 +1,3 @@
-import type { MCBaseSetupState } from './mcbase-setup.ts'
-
 export const platforms = ['openai', 'anthropic', 'grok'] as const
 export type Platform = typeof platforms[number]
 export const officialDirectId = '__official_direct__'
@@ -161,7 +159,13 @@ export type LocalConfigStatus = {
 export type OfficialAuthStatus = {
   loggedIn: boolean
   source?: 'oauth' | 'api-key' | 'managed' | 'none'
+  account?: string
 }
+export type CodexLoginState =
+  | { status: 'idle' }
+  | { status: 'starting' }
+  | { status: 'pending'; url: string; code: string }
+  | { status: 'error'; message: string }
 export type UsageMetrics = {
   inputTokens: number
   cachedTokens: number
@@ -309,12 +313,13 @@ export type SwitcherState = Channels & {
   recentHits: Record<Platform, RecentHit[]>
   billing: BillingState
   ledger: UsageLedger
-  mcbaseSetup?: MCBaseSetupState
+  codexLogin: CodexLoginState
 }
 
 declare module 'orca' {
   interface PluginRequests {
-    'mcbase.setup': { input: undefined; output: SwitcherState }
+    'codex.login': { input: undefined; output: SwitcherState }
+    'codex.loginCancel': { input: undefined; output: SwitcherState }
     'channels.state': { input: undefined; output: SwitcherState }
     'channels.save': { input: ChannelDraft; output: SwitcherState }
     'channels.saveOfficial': { input: { platform: Platform; allowedModels?: string[]; modelSuffix?: string }; output: SwitcherState }

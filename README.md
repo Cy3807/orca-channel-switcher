@@ -7,35 +7,15 @@
 
 ## 一键安装
 
-### 从零安装并接入 MCBase
-
-把对应命令交给目标电脑上能运行终端的 Agent，或自行执行。脚本按需安装 Orca 和 Codex CLI，并打开「渠道切换」。在面板点「在 MCBase 授权」，用自己的 MCBase 账号登录并确认一次。
-
-**macOS / Linux**
-
-```bash
-curl -fsSL https://ai.mcbase.net/guide/install.sh | bash -s -- --mcbase
-```
-
-**Windows PowerShell**
-
-```powershell
-& ([scriptblock]::Create((irm https://ai.mcbase.net/guide/install.ps1))) -McbaseSetup
-```
-
-完成后可直接使用 Codex。账号可用的聊天、生图和生视频分组会自动配置，媒体工具使用 Orca 全局 MCP，已完成的生成会进入插件账本。API Key 由插件直接存入 Orca 密钥库。
-
-### 已有 Orca，只安装插件
-
 先打开 **Orca** 客户端，然后在终端中执行对应命令：
 
-**macOS / Linux**
+### macOS / Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.sh | bash
 ```
 
-**Windows PowerShell**
+### Windows (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.ps1 | iex
@@ -52,7 +32,7 @@ irm https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/
 
 ### 1. 多平台 API 渠道与聚合路由
 - 支持 **Codex (OpenAI)**、**Claude Code**、**Grok (xAI)**，按「全局默认」或「当前工作区独立」配置路由。
-- **未登录自动关闭官方直连**：插件实时检测本机官方账号登录状态（Codex `auth.json`、Claude 账号 / Keychain / Orca 托管账号、Grok 凭据）。未登录时自动关闭「官方直连（账号登录）」，强制使用其他 API 渠道作为默认，并自动把首个新增 API 渠道设为默认主力。
+- **接入 Orca 原生登录并锁定未登录官方直连**：插件通过 Orca 原生账号体系（`orca account list` / `orca account add --agent codex`）与本机凭据实时检测官方账号状态。未登录时自动锁定「官方直连（账号登录）」不可选择，在面板内点击「登录解锁」完成 Orca 原生 Codex 登录后自动解锁；同时自动把首个新增 API 渠道设为默认主力。
 - **cc-switch 风格聚合与后缀路由**：
   - `#1 默认` 渠道使用原生裸模型名（已登录官方直连作 `#1` 时，原生 OAuth + WebSocket 101 透传，绝不静默切走）。
   - `#2+` 叠加渠道自动带 ASCII 后缀（如 `-fast`），支持自定义后缀与「仅保留模型」白名单，在 Codex 模型下拉框中直接共存。

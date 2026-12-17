@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'orca/testing'
-import { antigravity, parseAccounts, parseManagedAuth } from '../src/antigravity.ts'
+import { antigravity, parseAccounts, parseCodexDevicePrompt, parseManagedAuth } from '../src/antigravity.ts'
 
 test('parses Orca account JSON and refreshes the list after selecting a managed account', async () => {
   let activeAccountId = 'a'
@@ -54,16 +54,48 @@ test('parses managed Codex and Claude login flags from orca account list JSON', 
   assert.deepEqual(parseManagedAuth(JSON.stringify({
     ok: true,
     result: {
-      codex: { accounts: [] },
-      claude: { accounts: [{ id: 'c1' }], systemDefaultEmail: null },
+      codex: { accounts: [], systemDefault: { hasAuth: false } },
+      claude: { accounts: [{ id: 'c1', email: 'claude@example.test' }], systemDefaultEmail: null },
     },
-  })), { openai: false, anthropic: true })
+  })), {
+    openai: { loggedIn: false },
+    anthropic: { loggedIn: true, source: 'managed', account: 'claude@example.test' },
+  })
   assert.deepEqual(parseManagedAuth(JSON.stringify({
     ok: true,
     result: {
-      codex: { accounts: [{ id: 'o1' }] },
+      codex: {
+        accounts: [],
+        activeAccountId: null,
+        systemDefault: { hasAuth: true, authKind: 'oauth', email: 'sys@example.test' },
+      },
       claude: { accounts: [], systemDefaultEmail: 'user@example.test' },
     },
-  })), { openai: true, anthropic: true })
-  assert.deepEqual(parseManagedAuth('not json'), { openai: false, anthropic: false })
+  })), {
+    openai: { loggedIn: true, source: 'oauth', account: 'sys@example.test' },
+    anthropic: { loggedIn: true, source: 'oauth', account: 'user@example.test' },
+  })
+  assert.deepEqual(parseManagedAuth(JSON.stringify({
+    ok: true,
+    result: {
+      codex: {
+        accounts: [{ id: 'o1', email: 'managed@example.test', home: '/tmp/codex-o1' }],
+        activeAccountId: 'o1',
+        systemDefault: { hasAuth: false },
+      },
+      claude: { accounts: [] },
+    },
+  })), {
+    openai: { loggedIn: true, source: 'managed', account: 'managed@example.test', home: '/tmp/codex-o1' },
+    anthropic: { loggedIn: false },
+  })
+  assert.equal(parseManagedAuth('not json'), null)
+})
+
+test('extracts OpenAI device auth URL and code from Codex CLI output', () => {
+  const sample = '\u001b[32mOpen https://auth.openai.com/codex/device and enter code ABCD-2345 to sign in.\u001b[0m\n'
+  assert.deepEqual(parseCodexDevicePrompt(sample), {
+    url: 'https://auth.openai.com/codex/device',
+    code: 'ABCD-2345',
+  })
 })

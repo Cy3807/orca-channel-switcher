@@ -98,6 +98,7 @@ async function smoke(width: number, capture = false) {
         byChannel: { primary: { channelName: '日常', requests: 1, totalTokens: 10500, estimatedCostUsd: 0.0119 } },
       }],
     },
+    codexLogin: { status: 'idle' as const } as { status: 'idle' } | { status: 'starting' } | { status: 'pending'; url: string; code: string } | { status: 'error'; message: string },
   }
   let notify!: (event: { revision: number }) => void
   let importedPath: string | undefined
@@ -172,6 +173,12 @@ async function smoke(width: number, capture = false) {
         }
         if (method === 'ledger.clear') {
           snapshot.ledger = { entries: [], daily: [] }
+        }
+        if (method === 'codex.login') {
+          snapshot.codexLogin = { status: 'pending', url: 'https://auth.openai.com/codex/device', code: 'WXYZ-6789' }
+        }
+        if (method === 'codex.loginCancel') {
+          snapshot.codexLogin = { status: 'idle' }
         }
         snapshot.revision++
         return structuredClone(snapshot)
@@ -347,6 +354,22 @@ async function smoke(width: number, capture = false) {
   apiCheckbox('高速').closest('article')!.querySelectorAll('button').forEach((b) => { if (b.textContent === '设为默认') b.click() })
   await waitFor(() => button('当前默认')?.closest('article')?.textContent?.includes('高速')
     && !direct().checked, 'promoting relay to default removes official direct')
+
+  // Logged-out Codex official direct is locked and exposes native Orca login unlock flow
+  snapshot.officialAuth.openai = { loggedIn: false, source: 'none' }
+  notify({ revision: snapshot.revision + 1 })
+  await waitFor(() => direct().disabled && !!button('登录解锁'), 'codex official direct locks and offers native login when logged out')
+  overflow()
+  button('登录解锁').click()
+  await waitFor(() => document.body.textContent?.includes('WXYZ-6789') && !!button('打开登录页') && !!button('取消登录'),
+    'codex native login renders device code and action buttons')
+  overflow()
+  button('取消登录').click()
+  await waitFor(() => !document.body.textContent?.includes('WXYZ-6789') && !!button('登录解锁'),
+    'canceling codex native login resets card state')
+  snapshot.officialAuth.openai = { loggedIn: true, source: 'oauth' }
+  notify({ revision: snapshot.revision + 1 })
+  await waitFor(() => !direct().disabled, 'codex official direct unlocks after login')
 
   for (const platform of ['anthropic', 'grok']) {
     document.querySelector<HTMLButtonElement>(`nav button[data-tab="${platform}"]`)!.click()

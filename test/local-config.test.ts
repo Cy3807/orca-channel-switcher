@@ -392,3 +392,40 @@ test('only explicit opt-in writes local config and port changes preserve a stabl
     await worker.deactivate()
   }
 })
+
+test('authoritatively honors Orca native Codex auth and resolves managed Codex home', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'orca-native-codex-'))
+  const managedHome = join(home, 'managed-codex')
+  try {
+    const cfg = localConfig(home, { OPENAI_API_KEY: 'sk-stray-env-key' })
+    // Even with a stray OPENAI_API_KEY env var, Orca native auth saying loggedOut keeps official direct locked.
+    const locked = await cfg.inspectOfficialAuth({
+      openai: { loggedIn: false },
+      anthropic: { loggedIn: false },
+    })
+    assert.deepEqual(locked.openai, { loggedIn: false, source: 'none' })
+    // Without managed CLI info, stray process env OPENAI_API_KEY still does not unlock Codex official direct.
+    const fallbackLocked = await cfg.inspectOfficialAuth()
+    assert.deepEqual(fallbackLocked.openai, { loggedIn: false, source: 'none' })
+
+    // Orca native systemDefault or managed account unlocks official direct with account identity.
+    const unlocked = await cfg.inspectOfficialAuth({
+      openai: { loggedIn: true, source: 'oauth', account: 'owner@example.test', home: managedHome },
+      anthropic: { loggedIn: false },
+    })
+    assert.deepEqual(unlocked.openai, { loggedIn: true, source: 'oauth', account: 'owner@example.test' })
+
+    // Managed Codex profile auth.json is preferred when resolving official upstream tokens.
+    await mkdir(managedHome, { recursive: true })
+    await writeFile(join(managedHome, 'auth.json'), JSON.stringify({
+      tokens: { access_token: 'managed-oauth-token', account_id: 'managed-acct' },
+    }))
+    const upstream = await cfg.resolveOfficialUpstream('openai', managedHome)
+    assert.equal(upstream?.apiKey, 'managed-oauth-token')
+    assert.equal(upstream?.extraHeaders?.['chatgpt-account-id'], 'managed-acct')
+    const localTokens = await cfg.resolveLocalAuthTokens('openai', managedHome)
+    assert.ok(localTokens.includes('managed-oauth-token'))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

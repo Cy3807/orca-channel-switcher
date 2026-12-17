@@ -35,7 +35,6 @@ test('billing monitor probes Sub2API, New API fallback and unsupported upstreams
       res.end(JSON.stringify({
         mode: 'unrestricted',
         isValid: true,
-        planName: '钱包余额',
         balance: 6.5,
         remaining: 6.5,
         unit: 'USD',
@@ -120,6 +119,9 @@ test('billing monitor probes Sub2API, New API fallback and unsupported upstreams
     // 1. Refresh balances across all three upstream types
     const refreshed = await worker.request('billing.refresh')
     const subBil = refreshed.billing.channels[dailyId]
+    assert.equal(Object.hasOwn(subBil, 'planName'), false)
+    const state = await worker.request('channels.state')
+    assert.deepEqual(state, JSON.parse(JSON.stringify(state)))
     assert.equal(subBil.ok, true)
     assert.equal(subBil.source, 'sub2api')
     assert.equal(subBil.remaining, 6.5)
