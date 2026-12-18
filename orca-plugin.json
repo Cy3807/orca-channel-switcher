@@ -4,15 +4,16 @@
   "pluginApi": 1,
   "id": "channel-switcher",
   "name": "渠道切换",
-  "version": "0.6.0",
-  "description": "按工作区切换 Codex、Claude Code 和 Grok 渠道，管理 Antigravity 账号和媒体生成。",
+  "version": "0.7.0",
+  "description": "按工作区切换 Codex、Claude Code 和 Grok 渠道，管理 Antigravity 账号、媒体生成及速率与缓存监控。",
   "engines": { "orca": ">=1.4.300" },
   "main": "src/worker.ts",
   "capabilities": [
     { "kind": "storage:own" },
     { "kind": "secrets:own" },
     { "kind": "settings:own" },
-    { "kind": "workspace:read" }
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" }
   ],
   "contributes": {
     "panels": [
@@ -35,12 +36,14 @@
     "events": [
       { "on": "workspace.created" },
       { "on": "workspace.removed" },
-      { "on": "workspace.changed" }
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
     ],
     "settings": [
       { "key": "proxyPort", "title": "本机反代端口", "type": "integer", "default": 15729, "minimum": 1024, "maximum": 65535 },
       { "key": "interceptEnabled", "title": "接管新启动 Agent", "type": "boolean", "default": true },
-      { "key": "codexCommandOverride", "title": "覆盖 Codex 渠道配置", "type": "boolean", "default": true }
+      { "key": "codexCommandOverride", "title": "覆盖 Codex 渠道配置", "type": "boolean", "default": true },
+      { "key": "showMeterInStatusBar", "title": "状态栏显示速率与缓存", "type": "boolean", "default": true }
     ]
   }
 }

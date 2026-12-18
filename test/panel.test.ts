@@ -106,7 +106,7 @@ async function smoke(width: number, capture = false) {
     on() {},
     host: { call: async () => ({ workspaceId: 'ws-1', displayName: 'DemoProject' }) },
     plugin: {
-      on(_event: string, listener: typeof notify) { notify = listener },
+      on(event: string, listener: typeof notify) { if (event === 'channels.changed') notify = listener },
       async request(method: string, input: {
         id?: string
         platform?: 'openai' | 'anthropic' | 'grok'
@@ -174,6 +174,12 @@ async function smoke(width: number, capture = false) {
         if (method === 'ledger.clear') {
           snapshot.ledger = { entries: [], daily: [] }
         }
+        if (method === 'meter.state' || method === 'meter.refresh' || method === 'meter.clear') {
+          return { samples: [], daily: [], sessions: [], activeSessionKey: null, sources: [], lastScanAt: Date.now(), scanning: false, error: null }
+        }
+        if (method === 'meter.exportCsv') {
+          return 'timestamp,agent\n'
+        }
         if (method === 'codex.login') {
           snapshot.codexLogin = { status: 'pending', url: 'https://auth.openai.com/codex/device', code: 'WXYZ-6789' }
         }
@@ -191,14 +197,14 @@ async function smoke(width: number, capture = false) {
   await waitFor(() => direct(), 'rendering official direct control')
   if (capture) return
   const icons = Array.from(document.querySelectorAll('nav button svg'))
-  check(icons.length === 7 && icons.every((icon) => {
+  check(icons.length === 8 && icons.every((icon) => {
     const bounds = icon.getBoundingClientRect()
     const control = icon.parentElement!
     const cell = control.getBoundingClientRect()
     return bounds.width === 20 && bounds.height === 20 && control.title && !control.textContent?.trim()
       && Math.abs(bounds.left + bounds.width / 2 - cell.left - cell.width / 2) < 1
       && Math.abs(bounds.top + bounds.height / 2 - cell.top - cell.height / 2) < 1
-  }), 'all seven centered, icon-only controls have title tooltips and 20px artwork')
+  }), 'all eight centered, icon-only controls have title tooltips and 20px artwork')
   check(icons[0].getAttribute('fill-rule') === 'evenodd' && icons[0].getAttribute('fill') === 'currentColor', 'OpenAI brand fill')
   check(icons[1].getAttribute('fill') === '#D97757', 'Claude brand fill')
   check(icons[2].getAttribute('fill-rule') === 'evenodd' && icons[2].getAttribute('fill') === 'currentColor', 'Grok brand fill')
@@ -432,6 +438,10 @@ async function smoke(width: number, capture = false) {
   button('清空').click()
   await waitFor(() => !document.querySelector('dialog[open]') && !snapshot.ledger.entries.length, 'ledger cleared')
   overflow()
+
+  document.querySelector<HTMLButtonElement>('button[data-tab="meter"]')!.click()
+  await waitFor(() => document.querySelector('.meter-root'), 'meter tab rendered')
+  overflow()
 }
 
 test('Chromium HTML panel smoke at 300, 360 and 420px and 360px theme screenshots', async (t) => {
@@ -453,10 +463,11 @@ test('Chromium HTML panel smoke at 300, 360 and 420px and 360px theme screenshot
   }
   const dir = await mkdtemp(join(tmpdir(), 'channel-switcher-browser-'))
   try {
-    const sources = await Promise.all(['protocol', 'panel-style', 'nav-icons', 'panel'].map((name) =>
+    const sources = await Promise.all(['protocol', 'panel-style', 'nav-icons', 'meter-types', 'meter-panel', 'panel'].map((name) =>
       readFile(new URL('../src/' + name + '.ts', import.meta.url), 'utf8')))
     const panel = sources.map((source) => stripTypeScriptTypes(source)
-      .replace(/^import .*\n/gm, '').replace(/^export /gm, '')).join('\n')
+      .replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, '')
+      .replace(/^export /gm, '')).join('\n')
     const browserScript = panel + '\nwindow.mountSwitcher = mountPanel;\n'
     const widths = [300, 360, 420]
     const frames = widths.map((width) => `<iframe style="border:0;display:block;width:${width}px;height:660px"></iframe>`).join('')

@@ -4,6 +4,7 @@ import { loadChannels } from './channels.ts'
 import { antigravity, inspectManagedAuth, startCodexLogin, type ManagedAuthSummary } from './antigravity.ts'
 import { loadBilling, probeChannelBilling, type BillingTarget } from './billing.ts'
 import { loadLedger } from './ledger.ts'
+import { createMeter, meterPaths } from './meter.ts'
 import { loadMedia, mediaTools, probeMedia, type MediaCompletion } from './media.ts'
 import { importPvapi, pvapiPath } from './media-import.ts'
 import { localConfig } from './local-config.ts'
@@ -62,11 +63,20 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
   let port = defaultPort
   let interceptEnabled = true
   let codexCommandOverride = true
+  let showMeterInStatusBar = true
   let proxyError: string | null = null
   let token: string | null = null
   let localWorkspaces = new Set<string>()
   let knownWorkspaces = new Set<string>()
   let workspaceGeneration = 0
+
+  let renderStatusBar = async () => {}
+  const meter = await createMeter(orca, {
+    paths: meterPaths(home, env),
+    getLedgerEntries: () => ledger.data().entries,
+    onStatusChange: () => { void renderStatusBar() },
+    autoStart: home === undefined,
+  })
 
   // Serialize state changes across commands, settings and concurrent panel requests.
   let pending: Promise<unknown> = Promise.resolve()
@@ -140,11 +150,10 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
 
   function shortChannelLabel(active?: { id: string; name: string }) {
     if (!active) return undefined
-    return active.id === officialDirectId ? '官方直连' : active.name
+    return active.id === officialDirectId ? '官方' : active.name
   }
 
-  async function publish() {
-    broadcast()
+  renderStatusBar = async () => {
     const openai = shortChannelLabel(channels.active('openai'))
     const anthropic = shortChannelLabel(channels.active('anthropic'))
     const activeIds = new Set([
@@ -156,12 +165,24 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     const lowNote = low.length
       ? `余额偏低：${low.map((c) => `${c.channelName} $${(c.remaining ?? c.balance ?? 0).toFixed(2)}`).join('、')} · `
       : ''
+    const channelText = [openai, anthropic && `${anthropic} · Claude`].filter(Boolean).join(' / ') || '渠道切换'
+    const meterText = showMeterInStatusBar ? meter.statusText() : ''
+    const meterTip = showMeterInStatusBar ? meter.statusTooltip() : ''
+    const tooltip = proxyError ?? [
+      `${lowNote}点击在已勾选渠道中轮换主力`,
+      meterTip,
+    ].filter(Boolean).join('\n')
     await orca.host.call('statusBar.update', {
       id: 'active-channel',
-      text: [openai, anthropic && `${anthropic} · Claude`].filter(Boolean).join(' / ') || '渠道切换',
+      text: [channelText, meterText].filter(Boolean).join(' · '),
       tone: proxyError ? 'danger' : low.length ? 'warning' : openai && anthropic ? 'accent' : 'warning',
-      tooltip: proxyError ?? `${lowNote}点击在已勾选渠道中轮换主力`,
+      tooltip,
     }).catch(() => {})
+  }
+
+  async function publish() {
+    broadcast()
+    await renderStatusBar()
     return snapshot()
   }
 
@@ -255,11 +276,13 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
       ? value : defaultPort
     const nextIntercept = settings.interceptEnabled !== false
     const nextOverride = settings.codexCommandOverride !== false
+    const nextShowMeter = settings.showMeterInStatusBar !== false
     const portChanged = nextPort !== port
-    const changed = portChanged || nextIntercept !== interceptEnabled || nextOverride !== codexCommandOverride
+    const changed = portChanged || nextIntercept !== interceptEnabled || nextOverride !== codexCommandOverride || nextShowMeter !== showMeterInStatusBar
     port = nextPort
     interceptEnabled = nextIntercept
     codexCommandOverride = nextOverride
+    showMeterInStatusBar = nextShowMeter
     if (portChanged || forceRestart) {
       await closeProxy()
       await openProxy()
@@ -413,6 +436,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     clearInterval(billingInterval)
     for (const subscription of subscriptions) subscription.dispose()
     await enqueue(async () => {
+      await meter.dispose()
       await ledger.flush()
       await closeProxy()
     })
@@ -425,8 +449,12 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     orca.events.on('workspace.created', refreshWorkspaces),
     orca.events.on('workspace.removed', refreshWorkspaces),
     orca.events.on('workspace.changed', ({ context }) => {
+      meter.scheduleScan()
       // Terminal changes in an already known workspace do not invalidate its local/remote identity.
       if (context?.workspaceId && !knownWorkspaces.has(context.workspaceId)) return refreshWorkspaces()
+    }),
+    orca.events.on('agent.status.changed', () => {
+      meter.scheduleScan()
     }),
     orca.hooks.on('agent.launch.before', (event, next) => {
       const platform = launchPlatform(event.agent)
@@ -518,6 +546,10 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     orca.panels.handle('billing.refresh', (input, { signal }) => refreshBilling(input?.channelId, signal)),
     orca.panels.handle('billing.threshold', ({ threshold }) => mutate(() => billing.setThreshold(threshold))),
     orca.panels.handle('ledger.clear', () => mutate(() => ledger.clear())),
+    orca.panels.handle('meter.state', () => meter.snapshot()),
+    orca.panels.handle('meter.refresh', (input) => meter.scan(Boolean(input && typeof input === 'object' && (input as { force?: boolean }).force))),
+    orca.panels.handle('meter.clear', () => meter.clear()),
+    orca.panels.handle('meter.exportCsv', () => meter.exportCsv()),
     orca.commands.register('channel-switcher.cycle-openai', () => cycle('openai')),
     orca.commands.register('channel-switcher.import-pvapi', () => enqueue(async () => {
       const summary = await importPvapi(media, pvapiPath(home))

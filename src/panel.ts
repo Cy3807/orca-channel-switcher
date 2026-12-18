@@ -6,6 +6,8 @@ import type {
 import { assignChannelTags, codexContextLimits, mediaProtocols, normalizeChannelTag, officialDirectId, officialDirectName } from './protocol.ts'
 import { panelStyle } from './panel-style.ts'
 import { brandIcons } from './nav-icons.ts'
+import { createMeterPanel } from './meter-panel.ts'
+import type { MeterSnapshot } from './meter-types.ts'
 
 const tabs = [
   { id: 'openai', label: 'Codex (OpenAI)' },
@@ -15,6 +17,7 @@ const tabs = [
   { id: 'media', label: '生图 / 生视频（内置 MCP）', path: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm-.8 11L8 11l4 4 3-3 5.7 5.7M15 8h.01' },
   { id: 'billing', label: '余额监测与花费记录', path: 'M3 7a2 2 0 0 1 2-2h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V7Zm0 2h17M15 13h3' },
   { id: 'hits', label: '最近命中', path: 'M22 12h-4l-3 9L9 3l-3 9H2' },
+  { id: 'meter', label: '速率与缓存', path: 'M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0' },
 ] as const
 
 const platformLabels: Record<Platform, string> = { openai: 'Codex', anthropic: 'Claude', grok: 'Grok' }
@@ -229,6 +232,8 @@ export function mountPanel(api: OrcaFrameApi) {
       })
   }
 
+  const meterView = createMeterPanel(api, () => { if (tab === 'meter') render() })
+
   for (const item of tabs) {
     if (item.id === 'media') nav.append(el('hr'))
     const control = button(item.label, () => {
@@ -240,6 +245,7 @@ export function mountPanel(api: OrcaFrameApi) {
       render()
       main.scrollTop = scroll.get(tab) ?? 0
       if (tab === 'antigravity' && !accounts) loadAccounts()
+      if (tab === 'meter') void meterView.ensureLoaded(false)
       if (tab === 'billing' && state && (!state.billing?.lastRefreshedAt || Date.now() - state.billing.lastRefreshedAt > 5 * 60_000)) {
         refreshBilling()
       }
@@ -1277,7 +1283,8 @@ export function mountPanel(api: OrcaFrameApi) {
         : tab === 'media' ? renderMedia(state)
           : tab === 'billing' ? renderBilling(state)
             : tab === 'hits' ? renderHits(state)
-              : renderPlatform(tab, state),
+              : tab === 'meter' ? meterView.render()
+                : renderPlatform(tab, state),
     )
     main.scrollTop = top
   }
@@ -1307,6 +1314,7 @@ export function mountPanel(api: OrcaFrameApi) {
     if (!receivedWorkspaceEvent) setContext(next)
   }, report)
   api.plugin.on('channels.changed', ({ revision }) => { if (!state || state.revision < revision) void refresh() })
+  api.plugin.on('meter.changed', (payload) => { meterView.applySnapshot(payload as MeterSnapshot) })
   render()
   void refresh()
 }
