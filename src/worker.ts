@@ -11,6 +11,7 @@ import { localConfig } from './local-config.ts'
 import { mcpHandler } from './mcp.ts'
 import { directLaunch, interceptLaunch, isLocalWorkspace, launchPlatform } from './launch-hook.ts'
 import { probe, startProxy } from './proxy.ts'
+import { createUpdateChecker, defaultUpdateFeed, readPluginVersion } from './update.ts'
 import { officialDirectId, type CodexLoginState, type LocalPlatform, type MediaLedgerHit, type OfficialAuthStatus, type Platform, type RecentHit, type RoutePolicy, type SwitcherState } from './protocol.ts'
 
 const defaultPort = 15729
@@ -51,6 +52,8 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
   let hitTimer: ReturnType<typeof setTimeout> | undefined
   let billingStartTimer: ReturnType<typeof setTimeout> | undefined
   let billingInterval: ReturnType<typeof setInterval> | undefined
+  let updateCheckTimer: ReturnType<typeof setTimeout> | undefined
+  const updater = createUpdateChecker({ feed: defaultUpdateFeed, currentVersion: await readPluginVersion() })
   const accounts = antigravity()
   const mcp = mcpHandler(mediaTools(media, undefined, recordMedia))
   const subscriptions: Disposable[] = []
@@ -107,7 +110,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     return { ...channels.data(), media: media.data(), revision, port, interceptEnabled, proxyError,
       proxyRunning: server !== undefined, ...local, officialAuth, syncLocalConfig,
       recentHits: { openai: [...recentHits.openai], anthropic: [...recentHits.anthropic], grok: [...recentHits.grok] },
-      billing: billing.data(), ledger: ledger.data(), codexLogin }
+      billing: billing.data(), ledger: ledger.data(), codexLogin, update: updater.status() }
   }
 
   function broadcast() {
@@ -433,6 +436,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     lifetime.abort()
     clearTimeout(hitTimer)
     clearTimeout(billingStartTimer)
+    clearTimeout(updateCheckTimer)
     clearInterval(billingInterval)
     for (const subscription of subscriptions) subscription.dispose()
     await enqueue(async () => {
@@ -546,6 +550,11 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     orca.panels.handle('billing.refresh', (input, { signal }) => refreshBilling(input?.channelId, signal)),
     orca.panels.handle('billing.threshold', ({ threshold }) => mutate(() => billing.setThreshold(threshold))),
     orca.panels.handle('ledger.clear', () => mutate(() => ledger.clear())),
+    orca.panels.handle('update.check', async (input, { signal }) => {
+      const next = await updater.check(input?.force === true, AbortSignal.any([signal, lifetime.signal]))
+      if (!lifetime.signal.aborted) orca.panels.post('update.changed', next)
+      return next
+    }),
     orca.panels.handle('meter.state', () => meter.snapshot()),
     orca.panels.handle('meter.refresh', (input) => meter.scan(Boolean(input && typeof input === 'object' && (input as { force?: boolean }).force))),
     orca.panels.handle('meter.clear', () => meter.clear()),
@@ -575,6 +584,14 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     billingStartTimer = setTimeout(() => { void refreshBilling().catch(() => {}) }, 1500)
     billingStartTimer.unref?.()
     startBillingInterval()
+  }
+  if (home === undefined && !lifetime.signal.aborted) {
+    updateCheckTimer = setTimeout(() => {
+      void updater.check(false, lifetime.signal).then((next) => {
+        if (!lifetime.signal.aborted && next.hasUpdate) orca.panels.post('update.changed', next)
+      })
+    }, 4000)
+    updateCheckTimer.unref?.()
   }
 }
 

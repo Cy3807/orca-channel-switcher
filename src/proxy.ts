@@ -509,11 +509,48 @@ function parseUsageObject(raw: unknown): UsageMetrics | null {
   return null
 }
 
-function createUsageTap(headers: http.IncomingHttpHeaders) {
+function isMisalignmentCode(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false
+  const normalized = raw.trim().toLowerCase()
+  return normalized === 'misalignment_policy_violation' || normalized === 'misalignmentpolicyviolation'
+}
+
+function detectMisalignmentPayload(text: string): boolean {
+  if (!/misalignment/i.test(text)) return false
+  let parsed: Record<string, unknown> | null = null
+  try {
+    parsed = asObj(JSON.parse(text))
+  } catch {
+    return false
+  }
+  if (!parsed) return false
+  for (const errObj of [asObj(asObj(parsed.response)?.error), asObj(parsed.error)]) {
+    if (!errObj) continue
+    if (isMisalignmentCode(errObj.code) || isMisalignmentCode(errObj.codexErrorInfo) || isMisalignmentCode(errObj.type)) {
+      return true
+    }
+  }
+  return false
+}
+
+function detectMisalignmentText(text: string): boolean {
+  if (!/misalignment/i.test(text)) return false
+  if (detectMisalignmentPayload(text)) return true
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    if (!line.startsWith('data:')) continue
+    const payload = line.slice(5).trim()
+    if (payload && payload !== '[DONE]' && detectMisalignmentPayload(payload)) return true
+  }
+  return false
+}
+
+function createUsageTap(headers: http.IncomingHttpHeaders, status: number) {
   const contentType = String(headers['content-type'] ?? '').toLowerCase()
   const contentEncoding = String(headers['content-encoding'] ?? '').trim().toLowerCase()
   const isSse = contentType.includes('text/event-stream')
   const isJson = contentType.includes('json')
+  const inspectErrorText = status >= 400 && !isSse && !isJson
   const rawCostHeader = headers['x-actual-cost'] ?? headers['x-usage-cost'] ?? headers['x-sub2api-cost']
   const parsedHeaderCost = typeof rawCostHeader === 'string' && rawCostHeader.trim() !== '' ? Number(rawCostHeader) : NaN
   const upstreamCostUsd = Number.isFinite(parsedHeaderCost) && parsedHeaderCost >= 0 ? parsedHeaderCost : null
@@ -524,12 +561,16 @@ function createUsageTap(headers: http.IncomingHttpHeaders) {
   let jsonSize = 0
   let jsonOverflow = false
   let captured: UsageMetrics | null = null
+  let errorFlag: RecentHit['errorFlag']
   let anthropicInput = 0
   let anthropicCached = 0
   let anthropicCacheWrite = 0
   let anthropicOutput = 0
 
   function consumeJsonEvent(text: string) {
+    if (!errorFlag && /misalignment/i.test(text) && detectMisalignmentPayload(text)) {
+      errorFlag = 'misalignment'
+    }
     if (!text.includes('"usage"')) return
     let parsed: Record<string, unknown> | null = null
     try {
@@ -604,8 +645,9 @@ function createUsageTap(headers: http.IncomingHttpHeaders) {
       }
       return
     }
-    if (isJson && !jsonOverflow) {
-      if (jsonSize + chunk.length > maxJsonTapBytes) {
+    if ((isJson || inspectErrorText) && !jsonOverflow) {
+      const cap = inspectErrorText ? 64 * 1024 : maxJsonTapBytes
+      if (jsonSize + chunk.length > cap) {
         jsonOverflow = true
         jsonChunks = []
         return
@@ -615,28 +657,32 @@ function createUsageTap(headers: http.IncomingHttpHeaders) {
     }
   }
 
-  function finish(): { usage?: UsageMetrics; upstreamCostUsd: number | null } {
+  function finish(): { usage?: UsageMetrics; upstreamCostUsd: number | null; errorFlag?: RecentHit['errorFlag'] } {
     if (isSse && sseRemainder && !sseTruncatedLine) {
       const line = sseRemainder.trim()
       if (line.startsWith('data:')) {
         const payload = line.slice(5).trim()
         if (payload && payload !== '[DONE]') consumeJsonEvent(payload)
       }
-    } else if (isJson && !jsonOverflow && jsonChunks.length) {
+    } else if ((isJson || inspectErrorText) && !jsonOverflow && jsonChunks.length) {
       let buf = Buffer.concat(jsonChunks, jsonSize)
       try {
         if (contentEncoding === 'gzip') buf = gunzipSync(buf, { maxOutputLength: maxDecompressBytes })
         else if (contentEncoding === 'deflate') buf = inflateSync(buf, { maxOutputLength: maxDecompressBytes })
         else if (contentEncoding === 'br') buf = brotliDecompressSync(buf, { maxOutputLength: maxDecompressBytes })
         else if (contentEncoding === 'zstd') buf = zstdDecompressSync(buf, { maxOutputLength: maxDecompressBytes })
-        const parsed = asObj(JSON.parse(buf.toString('utf8')))
-        const usage = parseUsageObject(parsed?.usage) ?? parseUsageObject(asObj(parsed?.response)?.usage)
-        if (usage) captured = usage
+        const text = buf.toString('utf8')
+        if (!errorFlag && detectMisalignmentText(text)) errorFlag = 'misalignment'
+        if (isJson) {
+          const parsed = asObj(JSON.parse(text))
+          const usage = parseUsageObject(parsed?.usage) ?? parseUsageObject(asObj(parsed?.response)?.usage)
+          if (usage) captured = usage
+        }
       } catch {
         // Ignore undecodable non-usage JSON responses
       }
     }
-    return { ...(captured ? { usage: captured } : {}), upstreamCostUsd }
+    return { ...(captured ? { usage: captured } : {}), upstreamCostUsd, ...(errorFlag ? { errorFlag } : {}) }
   }
 
   return { feed, finish }
@@ -645,7 +691,7 @@ function createUsageTap(headers: http.IncomingHttpHeaders) {
 function forward(req: http.IncomingMessage, res: http.ServerResponse, target: URL,
   headers: http.IncomingHttpHeaders, body: Buffer | Readable, timeout: number, retry: boolean,
   failed: (status: number | null) => void, onResponse: (status: number) => void,
-  onComplete?: (status: number, usage: UsageMetrics | undefined, upstreamCostUsd: number | null) => void,
+  onComplete?: (status: number, usage: UsageMetrics | undefined, upstreamCostUsd: number | null, errorFlag?: RecentHit['errorFlag']) => void,
   extraRetryStatuses?: Set<number>): Promise<boolean> {
   return new Promise((resolve) => {
     if (res.destroyed) return resolve(true)
@@ -698,13 +744,15 @@ function forward(req: http.IncomingMessage, res: http.ServerResponse, target: UR
         }
       }
       onResponse(status)
-      const tap = onComplete ? createUsageTap(reply.headers) : null
+      const tap = onComplete ? createUsageTap(reply.headers, status) : null
       if (tap) reply.on('data', (chunk: Buffer) => tap.feed(chunk))
       reply.once('error', fail)
       reply.once('end', () => {
         if (tap && onComplete) {
           const result = tap.finish()
-          if (result.usage || result.upstreamCostUsd !== null) onComplete(status, result.usage, result.upstreamCostUsd)
+          if (result.usage || result.upstreamCostUsd !== null || result.errorFlag) {
+            onComplete(status, result.usage, result.upstreamCostUsd, result.errorFlag)
+          }
         }
         settled = true
         close()
@@ -853,13 +901,14 @@ export async function startProxy(port: number, options: ProxyOptions) {
       sanitizeOutgoingHeaders(headers, requestedModel, upstreamModel)
       const hitId = randomUUID()
       const hitAt = now()
-      const report = (status: number | null, usage?: UsageMetrics, upstreamCostUsd?: number | null) => options.onHit?.({
+      const report = (status: number | null, usage?: UsageMetrics, upstreamCostUsd?: number | null, errorFlag?: RecentHit['errorFlag']) => options.onHit?.({
         id: hitId, platform, workspaceId: workspaceId ?? null,
         channelId: channel.id, channelName: channel.name,
         ...(upstreamModel ?? requestedModel ? { model: upstreamModel ?? requestedModel } : {}),
         ...(pinned && requestedModel && upstreamModel && requestedModel !== upstreamModel ? { requestedModel } : {}),
         path: hitPath, status,
         latencyMs: Math.round(performance.now() - started), at: hitAt,
+        ...(errorFlag ? { errorFlag } : {}),
         ...(usage ? { usage } : {}),
         ...(failover ? { failoverFrom: failover.name, failoverStatus: failover.status } : {}),
       }, upstreamCostUsd)
@@ -870,7 +919,7 @@ export async function startProxy(port: number, options: ProxyOptions) {
           if (!pinned) cooldown.set(channel.id, { until: now() + 30_000, status })
           failureStatus = status
         }, (status) => { received = true; report(status) },
-        (status, usage, upstreamCostUsd) => { report(status, usage, upstreamCostUsd) },
+        (status, usage, upstreamCostUsd, errorFlag) => { report(status, usage, upstreamCostUsd, errorFlag) },
         channel.official && !pinned ? officialRetryStatuses : undefined)
       if (!received && (succeeded || index === attempts.length - 1)) report(null)
       if (succeeded) return

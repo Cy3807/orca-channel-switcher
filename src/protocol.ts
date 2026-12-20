@@ -185,6 +185,7 @@ export type RecentHit = {
   path: string
   status: number | null
   latencyMs: number
+  errorFlag?: 'misalignment'
   failoverFrom?: string
   failoverStatus?: number | null
   usage?: UsageMetrics
@@ -299,6 +300,18 @@ export type BillingState = {
   lastRefreshedAt: number | null
 }
 
+export type UpdateStatus = {
+  currentVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  checking: boolean
+  checkedAt: number | null
+  releaseUrl: string | null
+  updateCommand: string
+  edition: 'github' | 'manifest'
+  error: string | null
+}
+
 export type SwitcherState = Channels & {
   media: MediaState
   revision: number
@@ -314,6 +327,7 @@ export type SwitcherState = Channels & {
   billing: BillingState
   ledger: UsageLedger
   codexLogin: CodexLoginState
+  update: UpdateStatus
 }
 
 declare module 'orca' {
@@ -344,9 +358,11 @@ declare module 'orca' {
     'billing.refresh': { input: { channelId?: string } | undefined; output: SwitcherState }
     'billing.threshold': { input: { threshold: number }; output: SwitcherState }
     'ledger.clear': { input: undefined; output: SwitcherState }
+    'update.check': { input: { force?: boolean } | undefined; output: UpdateStatus }
   }
 
   interface PluginPanelEvents {
     'channels.changed': { revision: number }
+    'update.changed': UpdateStatus
   }
 }

@@ -365,3 +365,77 @@ test('cc-switch official-default aggregation tunnels native WebSockets (101), pa
     })
   }
 })
+
+test('flags misalignmentPolicyViolation in RecentHit across 403 JSON, 400 SSE and 200 SSE without retrying or altering body', async () => {
+  const calls: string[] = []
+  const hits: Array<{ status: number | null; errorFlag?: string }> = []
+  let scenario: '403-json' | '400-sse' | '200-sse' | '400-other' = '403-json'
+  const payloads = {
+    '403-json': {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ error: { message: 'This request was blocked by our safety systems.', codexErrorInfo: 'misalignmentPolicyViolation' } }),
+    },
+    '400-sse': {
+      status: 400,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: 'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"type":"invalid_request_error","code":"misalignment_policy_violation","message":"Blocked"}}}\n\n',
+    },
+    '200-sse': {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: 'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"code":"misalignment_policy_violation","message":"Blocked"}}}\n\n',
+    },
+    '400-other': {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ error: { code: 'invalid_request_error', message: 'bad param' } }),
+    },
+  }
+  const primary = await origin('primary', (req, res) => {
+    calls.push('primary')
+    req.resume()
+    const item = payloads[scenario]
+    res.writeHead(item.status, item.headers)
+    res.end(item.body)
+  })
+  const backup = await origin('backup', (req, res) => {
+    calls.push('backup')
+    req.resume()
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{}')
+  })
+  const proxy = await startProxy(0, {
+    token: 'local',
+    upstream: () => ({ mode: 'proxy', chain: [primary, backup] }),
+    health: () => ({ interceptEnabled: true, openaiChannel: 'primary', anthropicChannel: null }),
+    onHit: (hit) => hits.push({ status: hit.status, ...(hit.errorFlag ? { errorFlag: hit.errorFlag } : {}) }),
+  })
+  const send = () => fetch(`http://127.0.0.1:${proxy.port}/openai/v1/responses`, {
+    method: 'POST', body: '{"model":"gpt-6.3-astra"}', headers: { authorization: 'Bearer local', 'content-type': 'application/json' },
+  })
+  try {
+    for (const key of ['403-json', '400-sse', '200-sse'] as const) {
+      scenario = key
+      calls.length = 0
+      hits.length = 0
+      const res = await send()
+      assert.equal(res.status, payloads[key].status)
+      assert.equal(await res.text(), payloads[key].body)
+      assert.deepEqual(calls, ['primary'], `${key} must not retry across channels`)
+      await new Promise((r) => setTimeout(r, 20))
+      assert.ok(hits.some((h) => h.errorFlag === 'misalignment'), `${key} should flag misalignment`)
+    }
+    scenario = '400-other'
+    calls.length = 0
+    hits.length = 0
+    const res = await send()
+    assert.equal(res.status, 400)
+    await res.text()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.ok(hits.every((h) => !h.errorFlag))
+  } finally {
+    await proxy.close()
+    await Promise.all([primary.close(), backup.close()])
+  }
+})

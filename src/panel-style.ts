@@ -91,6 +91,11 @@ strong { min-width: 0; overflow-wrap: anywhere; }
   border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere;
 }
 .notice { padding: 5px 8px; overflow-wrap: anywhere; }
+.update-banner {
+  padding: 5px 8px; overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--orca-accent) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--orca-accent) 30%, var(--orca-border));
+}
 .context-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 8em); gap: 5px; align-items: center; }
 .context-presets { grid-column: 1 / -1; }
 .context-presets button[aria-pressed="true"] { background: var(--orca-accent); color: var(--orca-accent-foreground); }
