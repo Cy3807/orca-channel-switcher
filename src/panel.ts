@@ -146,13 +146,12 @@ export function mountPanel(api: OrcaFrameApi) {
   const status = el('header', 'status')
   const message = el('div', 'notice error')
   message.setAttribute('role', 'status')
-  const updateBanner = el('div', 'update-banner')
-  updateBanner.hidden = true
+  const versionBar = el('footer', 'version-bar')
   const main = el('main')
   const dialog = el('dialog', 'dialog')
   const scroll = new Map<Tab, number>()
   document.head.append(style)
-  document.body.replaceChildren(el('div', 'shell', nav, el('div', 'stage', status, updateBanner, message, main)), dialog)
+  document.body.replaceChildren(el('div', 'shell', nav, el('div', 'stage', status, message, main, versionBar)), dialog)
 
   function report(error: unknown) {
     notice = error instanceof Error ? error.message : '操作失败'
@@ -175,26 +174,39 @@ export function mountPanel(api: OrcaFrameApi) {
     renderNotice()
   }
 
-  function renderUpdateBanner() {
+  function renderVersionBar() {
     const u = state?.update
-    if (!u?.hasUpdate || !u.latestVersion) {
-      updateBanner.hidden = true
-      updateBanner.replaceChildren()
+    if (!u) {
+      versionBar.hidden = true
+      versionBar.replaceChildren()
       return
     }
-    updateBanner.hidden = false
-    updateBanner.replaceChildren(
-      el('div', 'cluster spread',
-        el('strong', 'small', `新版本 v${u.latestVersion}`),
-        el('div', 'cluster',
-          button('复制更新命令', () => { void copyUpdateCommand(u.updateCommand) }),
-          ...(u.releaseUrl ? [button('查看', () => {
-            void api.shell?.openExternal(u.releaseUrl!).catch(() => {
-              notice = `请打开 ${u.releaseUrl}`
-              renderNotice()
-            })
-          })] : []),
-        ),
+    versionBar.hidden = false
+    versionBar.classList.toggle('has-update', u.hasUpdate)
+    const stateText = u.checking
+      ? '检查中…'
+      : u.error
+        ? u.error
+        : u.hasUpdate && u.latestVersion
+          ? `新版本 v${u.latestVersion}`
+          : u.checkedAt
+            ? '已是最新'
+            : ''
+    const stateClass = u.error ? 'error' : u.hasUpdate ? 'connected' : 'muted'
+    const checkBtn = button(u.checking ? '检查中' : '检查更新', () => { void runUpdateCheck(true) })
+    checkBtn.disabled = u.checking
+    versionBar.replaceChildren(
+      el('div', 'cluster version-row',
+        el('span', 'small mono muted', `v${u.currentVersion}`),
+        ...(stateText ? [el('span', `small ${stateClass}`, stateText)] : []),
+        checkBtn,
+        ...(u.hasUpdate ? [button('复制更新命令', () => { void copyUpdateCommand(u.updateCommand) })] : []),
+        ...(u.hasUpdate && u.releaseUrl ? [button('查看', () => {
+          void api.shell?.openExternal(u.releaseUrl!).catch(() => {
+            notice = `请打开 ${u.releaseUrl}`
+            renderNotice()
+          })
+        })] : []),
       ),
     )
   }
@@ -202,16 +214,14 @@ export function mountPanel(api: OrcaFrameApi) {
   async function runUpdateCheck(force: boolean) {
     if (!state) return
     state = { ...state, update: { ...state.update, checking: true, ...(force ? { error: null } : {}) } }
-    renderUpdateBanner()
-    if (dialog.open) refreshOpenDialog?.()
+    renderVersionBar()
     try {
       const next = await api.plugin.request('update.check', { force })
       if (state) state = { ...state, update: next }
     } catch {
-      if (state) state = { ...state, update: { ...state.update, checking: false, error: '检查更新失败，请稍后重试' } }
+      if (state) state = { ...state, update: { ...state.update, checking: false, error: '检查更新失败' } }
     }
-    renderUpdateBanner()
-    if (dialog.open) refreshOpenDialog?.()
+    renderVersionBar()
   }
 
   function accept(next: SwitcherState) {
@@ -528,38 +538,6 @@ export function mountPanel(api: OrcaFrameApi) {
           el('div', 'cluster spread',
             el('label', 'cluster', suffixToggle, '叠加渠道后缀'),
             el('span', 'muted small mono', previewText),
-          ),
-        ))
-      }
-      const u = current.update
-      if (u) {
-        const stateText = u.checking
-          ? '检查中…'
-          : u.error
-            ? u.error
-            : u.hasUpdate && u.latestVersion
-              ? `新版本 v${u.latestVersion}`
-              : u.checkedAt
-                ? '已是最新'
-                : ''
-        const stateClass = u.error ? 'error' : u.hasUpdate ? 'connected' : 'muted'
-        const checkBtn = button(u.checking ? '检查中' : '检查更新', () => { void runUpdateCheck(true) })
-        checkBtn.disabled = u.checking
-        nodes.push(el('div', 'dialog-section',
-          el('div', 'cluster spread',
-            el('div', 'cluster',
-              el('span', 'small mono', `v${u.currentVersion}`),
-              ...(stateText ? [el('span', `small ${stateClass}`, stateText)] : []),
-            ),
-            el('div', 'cluster',
-              checkBtn,
-              ...(u.hasUpdate ? [button('复制命令', () => { void copyUpdateCommand(u.updateCommand) })] : []),
-              ...(u.hasUpdate && u.releaseUrl ? [button('查看', () => {
-                void api.shell?.openExternal(u.releaseUrl!).catch(() => {
-                  dialogError.textContent = `请打开 ${u.releaseUrl}`
-                })
-              })] : []),
-            ),
           ),
         ))
       }
@@ -1351,7 +1329,7 @@ export function mountPanel(api: OrcaFrameApi) {
       control.setAttribute('aria-pressed', String(control.dataset.tab === tab))
     }
     renderNotice()
-    renderUpdateBanner()
+    renderVersionBar()
     if (!state) {
       status.replaceChildren(button('刷新', refresh, 'icon', 'refresh'))
       return
@@ -1405,8 +1383,7 @@ export function mountPanel(api: OrcaFrameApi) {
   api.plugin.on('update.changed', (next) => {
     if (!state) return
     state = { ...state, update: next }
-    renderUpdateBanner()
-    if (dialog.open) refreshOpenDialog?.()
+    renderVersionBar()
   })
   api.plugin.on('meter.changed', (payload) => { meterView.applySnapshot(payload as MeterSnapshot) })
   render()

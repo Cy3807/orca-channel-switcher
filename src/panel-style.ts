@@ -24,7 +24,7 @@ nav button[aria-pressed="true"]::before {
 }
 nav hr { border: 0; border-top: 1px solid var(--orca-border); margin: 6px 10px; }
 .stage { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-main { padding: 10px; min-width: 0; overflow: auto; }
+main { flex: 1; padding: 10px; min-width: 0; overflow: auto; }
 .status {
   min-height: 34px; flex: none; padding: 4px 8px; border-bottom: 1px solid var(--orca-border);
   display: flex; gap: 6px; align-items: center; justify-content: space-between; flex-wrap: wrap;
@@ -91,11 +91,16 @@ strong { min-width: 0; overflow-wrap: anywhere; }
   border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere;
 }
 .notice { padding: 5px 8px; overflow-wrap: anywhere; }
-.update-banner {
-  padding: 5px 8px; overflow-wrap: anywhere;
-  background: color-mix(in srgb, var(--orca-accent) 12%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--orca-accent) 30%, var(--orca-border));
+.version-bar {
+  flex: none; padding: 6px 56px 6px 10px; border-top: 1px solid var(--orca-border);
+  background: var(--orca-card);
 }
+.version-bar.has-update {
+  background: color-mix(in srgb, var(--orca-accent) 12%, var(--orca-card));
+  border-top-color: color-mix(in srgb, var(--orca-accent) 35%, var(--orca-border));
+}
+.version-row { gap: 6px; }
+.version-bar button { min-height: 22px; padding: 1px 7px; font-size: 11px; }
 .context-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 8em); gap: 5px; align-items: center; }
 .context-presets { grid-column: 1 / -1; }
 .context-presets button[aria-pressed="true"] { background: var(--orca-accent); color: var(--orca-accent-foreground); }

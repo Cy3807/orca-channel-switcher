@@ -53,6 +53,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
   let billingStartTimer: ReturnType<typeof setTimeout> | undefined
   let billingInterval: ReturnType<typeof setInterval> | undefined
   let updateCheckTimer: ReturnType<typeof setTimeout> | undefined
+  let updateCheckInterval: ReturnType<typeof setInterval> | undefined
   const updater = createUpdateChecker({ feed: defaultUpdateFeed, currentVersion: await readPluginVersion() })
   const accounts = antigravity()
   const mcp = mcpHandler(mediaTools(media, undefined, recordMedia))
@@ -437,6 +438,7 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     clearTimeout(hitTimer)
     clearTimeout(billingStartTimer)
     clearTimeout(updateCheckTimer)
+    clearInterval(updateCheckInterval)
     clearInterval(billingInterval)
     for (const subscription of subscriptions) subscription.dispose()
     await enqueue(async () => {
@@ -586,12 +588,15 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     startBillingInterval()
   }
   if (home === undefined && !lifetime.signal.aborted) {
-    updateCheckTimer = setTimeout(() => {
+    const autoCheck = () => {
       void updater.check(false, lifetime.signal).then((next) => {
-        if (!lifetime.signal.aborted && next.hasUpdate) orca.panels.post('update.changed', next)
+        if (!lifetime.signal.aborted) orca.panels.post('update.changed', next)
       })
-    }, 4000)
+    }
+    updateCheckTimer = setTimeout(autoCheck, 4000)
     updateCheckTimer.unref?.()
+    updateCheckInterval = setInterval(autoCheck, 6 * 60 * 60_000)
+    updateCheckInterval.unref?.()
   }
 }
 
