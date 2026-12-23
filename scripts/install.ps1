@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$Repo = $(if ($env:ORCA_SWITCHER_REPO) { $env:ORCA_SWITCHER_REPO } else { "Cy3807/orca-channel-switcher" }),
   [string]$Ref = $(if ($env:ORCA_SWITCHER_REF) { $env:ORCA_SWITCHER_REF } else { "" }),
   [string]$ArchiveUrl = $(if ($env:ORCA_SWITCHER_ARCHIVE_URL) { $env:ORCA_SWITCHER_ARCHIVE_URL } else { "" }),
@@ -6,6 +6,8 @@
 )
 
 $ErrorActionPreference = "Stop"
+# The progress bar slows Windows PowerShell 5.1 downloads many times over.
+$ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 if (-not $ArchiveUrl) {
@@ -128,13 +130,20 @@ if ($result.Pending) { exit 0 }
 
 if (-not $result.Ok) {
   Write-Warn "Git 方式安装失败，自动切换为压缩包方式安装..."
-  $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("orca-channel-switcher-" + [guid]::NewGuid().ToString("N"))
-  $zipFile = Join-Path $tempDir "plugin.zip"
+  # Same drive as the install folder, so Move-Item works in Windows PowerShell 5.1.
   $cacheRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:USERPROFILE }
+  $tempDir = Join-Path $cacheRoot ("orca-channel-switcher-" + [guid]::NewGuid().ToString("N"))
+  $zipFile = Join-Path $tempDir "plugin.zip"
   $cacheDir = Join-Path $cacheRoot "orca-channel-switcher"
   try {
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    Invoke-WebRequest -Uri $ArchiveUrl -OutFile $zipFile -UseBasicParsing
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($curl) {
+      & $curl.Source -fL --progress-bar --ssl-no-revoke --retry 2 --connect-timeout 15 --speed-limit 1 --speed-time 30 -o $zipFile $ArchiveUrl
+      if ($LASTEXITCODE -ne 0) { throw "curl $LASTEXITCODE" }
+    } else {
+      Invoke-WebRequest -Uri $ArchiveUrl -OutFile $zipFile -UseBasicParsing
+    }
     Expand-Archive -Path $zipFile -DestinationPath $tempDir -Force
     $manifest = Get-ChildItem -Path $tempDir -Filter "orca-plugin.json" -Recurse | Select-Object -First 1
     if (-not $manifest) { Fail "压缩包内未找到 orca-plugin.json" }

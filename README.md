@@ -15,10 +15,10 @@
 curl -fsSL https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.sh | bash
 ```
 
-### Windows (PowerShell)
+### Windows（CMD 或 PowerShell）
 
 ```powershell
-irm https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.ps1 | iex
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/Cy3807/orca-channel-switcher/main/scripts/install.ps1 | iex"
 ```
 
 > 如需先手动核对权限再安装，macOS/Linux 可改为下载后加 `--no-approve`，Windows 可在脚本参数中传 `-NoApprove`，或直接使用 Orca 原生命令：

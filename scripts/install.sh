@@ -83,10 +83,7 @@ install_from_target() {
   local out rc fp
   INSTALLED_PLUGIN_KEY=""
 
-  set +e
-  out="$("$ORCA_BIN" plugin install "$target" --json 2>&1)"
-  rc=$?
-  set -e
+  if out="$("$ORCA_BIN" plugin install "$target" --json 2>&1)"; then rc=0; else rc=$?; fi
 
   if [ "$rc" -eq 0 ]; then
     INSTALLED_PLUGIN_KEY="$(extract_plugin_key "$out")"
@@ -106,10 +103,7 @@ install_from_target() {
       return 3
     fi
     info "正在使用审批指纹 ($fp) 完成安装..."
-    set +e
-    out="$("$ORCA_BIN" plugin install "$target" --approve "$fp" --json 2>&1)"
-    rc=$?
-    set -e
+    if out="$("$ORCA_BIN" plugin install "$target" --approve "$fp" --json 2>&1)"; then rc=0; else rc=$?; fi
     if [ "$rc" -eq 0 ]; then
       INSTALLED_PLUGIN_KEY="$(extract_plugin_key "$out")"
       return 0
@@ -128,10 +122,7 @@ if printf '%s\n' "$EXISTING_LIST" | grep -q 'local\.channel-switcher'; then
 fi
 
 info "正在从 ${INSTALL_SOURCE} 安装渠道切换插件..."
-set +e
-install_from_target "$INSTALL_SOURCE"
-RC=$?
-set -e
+if install_from_target "$INSTALL_SOURCE"; then RC=0; else RC=$?; fi
 
 if [ "$RC" -eq 3 ]; then
   exit 0
@@ -143,7 +134,7 @@ if [ "$RC" -ne 0 ]; then
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
-  curl -fsSL "$FALLBACK_ARCHIVE_URL" -o "$TMP_DIR/plugin.tar.gz" \
+  curl -fL --progress-bar --retry 2 --connect-timeout 15 --speed-limit 1 --speed-time 30 "$FALLBACK_ARCHIVE_URL" -o "$TMP_DIR/plugin.tar.gz" \
     || die "下载插件压缩包失败：$FALLBACK_ARCHIVE_URL"
   tar -xzf "$TMP_DIR/plugin.tar.gz" -C "$TMP_DIR"
   EXTRACTED="$(find "$TMP_DIR" -maxdepth 2 -name 'orca-plugin.json' -print -quit | xargs -I{} dirname "{}")"
@@ -153,10 +144,7 @@ if [ "$RC" -ne 0 ]; then
   mkdir -p "$(dirname "$CACHE_DIR")"
   mv "$EXTRACTED" "$CACHE_DIR"
 
-  set +e
-  install_from_target "$CACHE_DIR"
-  RC=$?
-  set -e
+  if install_from_target "$CACHE_DIR"; then RC=0; else RC=$?; fi
   if [ "$RC" -eq 3 ]; then
     exit 0
   fi
