@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'orca/testing'
-import { localConfig } from '../src/local-config.ts'
+import { codexLacksCodeModeHost, localConfig } from '../src/local-config.ts'
 import { codexModels } from '../src/proxy.ts'
 
 type Model = { slug: string; input_modalities: string[]; supported_reasoning_levels: { effort: string }[]; context_window?: number }
@@ -59,6 +59,48 @@ test('an existing Codex cache wins without asking the relay', async () => {
   const [model] = await catalog(['gpt-6.2-sol'], async () => { asked++; return [] }, { models: relay })
   assert.equal(asked, 0)
   assert.equal(model.context_window, 500000)
+})
+
+test('Code Mode is only requested when Codex has its host executable', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'switcher-host-'))
+  const bin = join(home, '.local', 'bin')
+  const load = async () => [{ ...relay[0], tool_mode: 'code_mode_only' }]
+  const toolMode = async () => {
+    await localConfig(home, {}).sync('openai', { mode: 'proxy', channelIds: ['a'] }, 18080, 'mock-token',
+      channel(['gpt-6.2-sol']), true, undefined, load)
+    const name = (await readdir(join(home, '.codex'))).find((file) => file.startsWith('channel-switcher-model-catalog'))
+    return JSON.parse(await readFile(join(home, '.codex', name!), 'utf8')).models[0].tool_mode
+  }
+  try {
+    assert.equal(await toolMode(), 'code_mode_only', 'no standalone Codex: leave Orca managed installs alone')
+    await mkdir(bin, { recursive: true })
+    await writeFile(join(bin, 'codex'), '')
+    assert.equal(await toolMode(), undefined)
+    await writeFile(join(bin, 'codex-code-mode-host'), '')
+    assert.equal(await toolMode(), 'code_mode_only')
+
+    // A symlink is judged by the folder it points to; npm shims resolve to codex.js and are complete.
+    const linked = join(home, 'linked')
+    await mkdir(linked)
+    await symlink(join(bin, 'codex'), join(linked, 'codex'))
+    assert.equal(await codexLacksCodeModeHost(join(home, 'none'), { PATH: linked }, 'linux'), false)
+    await rm(join(bin, 'codex-code-mode-host'))
+    assert.equal(await codexLacksCodeModeHost(join(home, 'none'), { PATH: linked }, 'linux'), true)
+    const npm = join(home, 'npm')
+    await mkdir(npm)
+    await writeFile(join(npm, 'codex.js'), '')
+    await symlink(join(npm, 'codex.js'), join(npm, 'codex'))
+    assert.equal(await codexLacksCodeModeHost(join(home, 'none'), { PATH: npm }, 'linux'), false)
+
+    const windows = join(home, 'windows')
+    await mkdir(windows, { recursive: true })
+    await writeFile(join(windows, 'codex.exe'), '')
+    assert.equal(await codexLacksCodeModeHost(join(home, 'none'), { Path: windows }, 'win32'), true)
+    await writeFile(join(windows, 'codex-code-mode-host.exe'), '')
+    assert.equal(await codexLacksCodeModeHost(join(home, 'none'), { Path: windows }, 'win32'), false)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 test('codexModels requests the Codex format and ignores plain or failing lists', async () => {

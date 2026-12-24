@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { link, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { codexContextLimits, type CodexContext, type LocalConfigStatus, type LocalPlatform, type OfficialAuthStatus, type Platform, type RoutePolicy } from './protocol.ts'
 import type { ManagedAuthSummary } from './antigravity.ts'
 import { matchesModel } from './proxy.ts'
@@ -282,6 +282,25 @@ function describeUnknownModel(slug: string) {
   }
 }
 
+/**
+ * Codex runs tools for `code_mode_only` models through codex-code-mode-host, which ships next to the binary.
+ * Single-file installs lack it and every tool call fails, while the same models work with classic tools.
+ */
+export async function codexLacksCodeModeHost(home: string, env: NodeJS.ProcessEnv, os = process.platform) {
+  const suffix = os === 'win32' ? '.exe' : ''
+  const folders = [
+    ...(env.PATH ?? env.Path ?? '').split(os === 'win32' ? ';' : ':'),
+    join(home, '.local', 'bin'),
+  ].filter(Boolean)
+  const lacking = await Promise.all([...new Set(folders)].map(async (folder) => {
+    const binary = await realpath(join(folder, 'codex' + suffix)).catch(() => null)
+    // npm installs resolve to codex.js and carry the host in their own package.
+    if (!binary || basename(binary).toLowerCase() !== 'codex' + suffix) return false
+    return !await stat(join(dirname(binary), 'codex-code-mode-host' + suffix)).then((file) => file.isFile(), () => false)
+  }))
+  return lacking.includes(true)
+}
+
 export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.env) {
   const codexDir = join(home, '.codex')
   const paths = { openai: join(codexDir, 'config.toml'), anthropic: join(home, '.claude', 'settings.json') }
@@ -318,6 +337,9 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
     }
     // Codex never writes its cache on machines that have not signed in officially, so ask the relay.
     if (!baseModels.length && loadModels) baseModels = usable(await loadModels().catch(() => []))
+    if (baseModels.some((entry) => entry.tool_mode) && await codexLacksCodeModeHost(home, env)) {
+      baseModels = baseModels.map(({ tool_mode: _, ...entry }) => entry)
+    }
     const visibleBase = baseModels.filter((entry) => entry.visibility === 'list')
     const defaultBase = visibleBase.length ? visibleBase : baseModels
     const fallbackTemplate = defaultBase[0] ?? baseModels[0]
