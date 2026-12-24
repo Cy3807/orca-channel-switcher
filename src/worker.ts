@@ -10,7 +10,7 @@ import { importPvapi, pvapiPath } from './media-import.ts'
 import { localConfig } from './local-config.ts'
 import { mcpHandler } from './mcp.ts'
 import { directLaunch, interceptLaunch, isLocalWorkspace, launchPlatform } from './launch-hook.ts'
-import { probe, startProxy } from './proxy.ts'
+import { codexModels, probe, startProxy } from './proxy.ts'
 import { createUpdateChecker, defaultUpdateFeed, readPluginVersion } from './update.ts'
 import { officialDirectId, type CodexLoginState, type LocalPlatform, type MediaLedgerHit, type OfficialAuthStatus, type Platform, type RecentHit, type RoutePolicy, type SwitcherState } from './protocol.ts'
 
@@ -346,10 +346,21 @@ export async function activateWorker(orca: OrcaWorkerApi, home?: string, env?: N
     })
   }
 
+  async function loadCodexModels() {
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)])
+    for (const channel of channels.upstream('openai').chain) {
+      if (channel.official) continue
+      const models = await codexModels(channel, signal).catch(() => [])
+      if (models.length) return models
+    }
+    return []
+  }
+
   async function syncConfig(platform: LocalPlatform, defaultModel?: string) {
     const catalogChannels = platform === 'openai' ? channels.codexCatalogChannels() : undefined
     const useSuffixes = platform === 'openai' ? channels.isModelSuffixEnabled('openai') : true
-    await config.sync(platform, channels.resolve(platform), port, server ? token : null, catalogChannels, useSuffixes, defaultModel)
+    await config.sync(platform, channels.resolve(platform), port, server ? token : null, catalogChannels, useSuffixes, defaultModel,
+      loadCodexModels)
   }
 
   async function setSync(platform: LocalPlatform, enabled: boolean, restore = false, defaultModel?: string) {

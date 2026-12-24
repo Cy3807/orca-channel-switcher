@@ -4,7 +4,7 @@
   "pluginApi": 1,
   "id": "channel-switcher",
   "name": "渠道切换",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "按工作区切换 Codex、Claude Code 和 Grok 渠道，管理 Antigravity 账号、媒体生成及速率与缓存监控。",
   "engines": { "orca": ">=1.4.300" },
   "main": "src/worker.ts",

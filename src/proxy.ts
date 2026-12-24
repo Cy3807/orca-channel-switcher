@@ -1168,3 +1168,18 @@ export async function probe(channel: Upstream, platform: Platform, signal: Abort
     }
   }
 }
+
+/** Codex model descriptors published by a relay; empty when it only offers the plain OpenAI list. */
+export async function codexModels(channel: Upstream, signal: AbortSignal): Promise<unknown[]> {
+  const response = await fetch(upstreamUrl(channel.baseUrl, '/v1/models', '?client_version=0.180.0'), {
+    headers: credentials('openai', channel.apiKey, {}),
+    redirect: 'manual',
+    signal,
+  })
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {})
+    return []
+  }
+  const { models } = await response.json() as { models?: unknown }
+  return Array.isArray(models) ? models : []
+}

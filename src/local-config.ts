@@ -255,6 +255,33 @@ async function readJsonObject(path: string): Promise<Record<string, unknown> | n
   }
 }
 
+// Used only when neither Codex's cache nor the relay describes the model. GPT models all accept images
+// and reasoning levels; marking them text-only makes Codex drop attachments before sending.
+function describeUnknownModel(slug: string) {
+  const common = {
+    slug, display_name: slug, description: slug, visibility: 'list',
+    shell_type: 'shell_command', supported_in_api: true,
+  }
+  if (!/^gpt-(?:[5-9]|\d{2,})/i.test(slug)) {
+    return { ...common, supported_reasoning_levels: [], input_modalities: ['text'] }
+  }
+  return {
+    ...common,
+    input_modalities: ['text', 'image'],
+    default_reasoning_level: 'medium',
+    supported_reasoning_levels: [
+      { effort: 'low', description: 'Fast responses with lighter reasoning' },
+      { effort: 'medium', description: 'Balances speed and reasoning depth' },
+      { effort: 'high', description: 'Greater reasoning depth for complex problems' },
+      { effort: 'xhigh', description: 'Extra high reasoning depth for complex problems' },
+    ],
+    supports_reasoning_summaries: true,
+    supports_parallel_tool_calls: true,
+    apply_patch_tool_type: 'freeform',
+    context_window: 272_000,
+  }
+}
+
 export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.env) {
   const codexDir = join(home, '.codex')
   const paths = { openai: join(codexDir, 'config.toml'), anthropic: join(home, '.claude', 'settings.json') }
@@ -268,27 +295,29 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       .map((name) => rm(join(codexDir, name), { force: true }).catch(() => {})))
   }
 
-  async function writeCodexModelCatalog(catalogChannels: CodexCatalogChannel[] | null, useSuffixes = true): Promise<{ path: string; keepName: string } | null> {
+  async function writeCodexModelCatalog(catalogChannels: CodexCatalogChannel[] | null, useSuffixes = true,
+    loadModels?: () => Promise<unknown[]>): Promise<{ path: string; keepName: string } | null> {
     if (!catalogChannels?.length) return null
     type CatalogEntry = { slug?: unknown; display_name?: unknown; visibility?: unknown; [key: string]: unknown }
+    const usable = (models: unknown[]) => models.filter((item): item is CatalogEntry => {
+      if (!item || typeof item !== 'object') return false
+      const slug = (item as CatalogEntry).slug
+      return typeof slug === 'string' && !!slug.trim() && !slug.includes('/')
+    })
     let baseModels: CatalogEntry[] = []
     for (const candidate of ['models_cache.json', 'cc-switch-model-catalog.json']) {
       try {
         const raw = await readFile(join(codexDir, candidate))
         if (!raw) continue
         const parsed = JSON.parse(raw.toString('utf8')) as { models?: unknown }
-        if (Array.isArray(parsed.models) && parsed.models.length) {
-          baseModels = parsed.models.filter((item): item is CatalogEntry => {
-            if (!item || typeof item !== 'object') return false
-            const slug = typeof (item as CatalogEntry).slug === 'string' ? (item as CatalogEntry).slug as string : ''
-            return !!slug.trim() && !slug.includes('/')
-          })
-          if (baseModels.length) break
-        }
+        if (Array.isArray(parsed.models)) baseModels = usable(parsed.models)
+        if (baseModels.length) break
       } catch {
         // Ignore malformed or missing cache and try fallback
       }
     }
+    // Codex never writes its cache on machines that have not signed in officially, so ask the relay.
+    if (!baseModels.length && loadModels) baseModels = usable(await loadModels().catch(() => []))
     const visibleBase = baseModels.filter((entry) => entry.visibility === 'list')
     const defaultBase = visibleBase.length ? visibleBase : baseModels
     const fallbackTemplate = defaultBase[0] ?? baseModels[0]
@@ -320,11 +349,7 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
           matchedInChannel.add(rule.toLowerCase())
           channelBase.push(fallbackTemplate
             ? { ...fallbackTemplate, slug: rule, display_name: rule, visibility: 'list' }
-            : {
-                slug: rule, display_name: rule, description: rule, visibility: 'list',
-                supported_reasoning_levels: [], shell_type: 'shell_command',
-                supported_in_api: true, input_modalities: ['text'],
-              })
+            : describeUnknownModel(rule))
         }
       } else {
         channelBase.push(...defaultBase)
@@ -464,7 +489,8 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       }
     },
     async sync(platform: LocalPlatform, policy: RoutePolicy, port: number, token: string | null,
-      catalogChannels?: CodexCatalogChannel[] | null, useSuffixes = true, defaultModel?: string) {
+      catalogChannels?: CodexCatalogChannel[] | null, useSuffixes = true, defaultModel?: string,
+      loadModels?: () => Promise<unknown[]>) {
       if (policy.mode === 'proxy' && !policy.channelIds.length && !catalogChannels?.length) return
       const url = policy.mode === 'proxy' ? endpoint(platform, port) : null
       if (url && !token) throw new Error('反代尚未就绪')
@@ -472,7 +498,7 @@ export function localConfig(home = homedir(), env: NodeJS.ProcessEnv = process.e
       try {
         const original = await readFile(path)
         const writtenCatalog = platform === 'openai' && catalogChannels !== undefined
-          ? await writeCodexModelCatalog(policy.mode === 'direct' ? null : catalogChannels, useSuffixes)
+          ? await writeCodexModelCatalog(policy.mode === 'direct' ? null : catalogChannels, useSuffixes, loadModels)
           : undefined
         const catalogPath = writtenCatalog === undefined ? undefined : (writtenCatalog?.path ?? null)
         if (!original && !url && !catalogPath) {
